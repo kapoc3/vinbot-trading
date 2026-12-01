@@ -240,6 +240,11 @@ async def dummy_strategy_callback(data: Dict[str, Any]):
                 
                 # Determine Quantity
                 if side == "BUY":
+                    if settings.ENABLE_MARKET_SCANNER:
+                        excluded = {s.strip().upper() for s in settings.SCANNER_EXCLUDE_SYMBOLS.split(",") if s.strip()}
+                        if symbol.upper() in excluded:
+                            logger.info(f"BENCHMARK GUARD | {symbol} BUY skipped: benchmark-only symbol excluded from satellite trading.")
+                            return
                     if settings.ALLOCATED_CAPITAL <= 0 or (not settings.ENABLE_DYNAMIC_SIZING and settings.FIXED_ORDER_VALUE_USDT <= 0):
                         logger.info(f"SIZING | {symbol} BUY skipped: 0% capital allocated.")
                         return
