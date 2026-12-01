@@ -373,10 +373,30 @@
                         <h2 style="margin-bottom: 0.2rem; border-left: 4px solid var(--accent-blue); padding-left: 0.75rem;">Historial de Operaciones y Ganancia Neta Real</h2>
                         <span style="font-size: 0.8rem; color: var(--text-secondary); padding-left: 0.75rem;">Compra ↔ Venta con deducción exacta de comisiones de Binance</span>
                     </div>
-                    <div class="filter-controls" style="display: flex; align-items: center; gap: 0.75rem;">
-                        <label for="filter-date" style="font-size: 0.85rem; color: var(--text-secondary); font-weight: 600;">Filtrar por Día:</label>
+                    <div class="filter-controls" style="display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap;">
+                        <div style="display: flex; gap: 0.35rem; background: rgba(255,255,255,0.04); padding: 3px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.08);">
+                            <button class="btn btn-primary bot-filter-btn active" data-bot-filter="all" style="padding: 0.3rem 0.65rem; font-size: 0.78rem;">Todos</button>
+                            <button class="btn btn-secondary bot-filter-btn" data-bot-filter="classic" style="padding: 0.3rem 0.65rem; font-size: 0.78rem;">🔵 Clásico</button>
+                            <button class="btn btn-secondary bot-filter-btn" data-bot-filter="scalper" style="padding: 0.3rem 0.65rem; font-size: 0.78rem;">🟣 Scalper</button>
+                        </div>
+                        <label for="filter-date" style="font-size: 0.85rem; color: var(--text-secondary); font-weight: 600;">Día:</label>
                         <input type="date" id="filter-date" class="date-input">
                         <button class="btn btn-primary" id="btn-clear-filter" style="padding: 0.4rem 0.8rem; font-size: 0.8rem;">Mostrar Todo</button>
+                    </div>
+                </div>
+
+                <!-- Bot Profitability Comparison Panel (Classic vs Scalper) -->
+                <div id="bot-comparison-panel" style="margin-bottom: 1.75rem; padding: 1rem; border-radius: 12px; background: rgba(15, 23, 42, 0.55); border: 1px solid rgba(255,255,255,0.08);">
+                    <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 0.85rem;">
+                        <h3 style="font-size: 0.95rem; color: #ffffff; margin: 0; display: flex; align-items: center; gap: 0.45rem;">
+                            🏆 Comparativa de Rentabilidad: Clásico vs Scalper
+                        </h3>
+                        <span id="bot-comparison-verdict" style="font-size: 0.78rem; padding: 3px 10px; border-radius: 9999px; background: rgba(16, 185, 129, 0.18); color: #34d399; font-weight: 700;">
+                            Calculando líder...
+                        </span>
+                    </div>
+                    <div id="bot-comparison-cards" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 1rem;">
+                        <div class="loading-placeholder">Cargando comparativa de bots...</div>
                     </div>
                 </div>
 
@@ -688,6 +708,6 @@
     <!-- Floating Notification Container -->
     <div class="toast-container" id="toast-container"></div>
 
-    <script src="app.js?v=9"></script>
+    <script src="app.js?v=10"></script>
 </body>
 </html>

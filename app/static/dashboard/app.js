@@ -256,7 +256,8 @@ function updateUI(data) {
     // 6. Render Local AI & Microstructure Analytics
     renderMLInsights(data.ml_insights || {});
 
-    // 7. Render Closed Buy-Sell Cycles
+    // 7. Render Bot Comparison (Classic vs Scalper) & Closed Buy-Sell Cycles
+    renderBotComparison(data.bot_comparison || null);
     renderClosedCycles(data.closed_cycles || []);
 }
 
@@ -537,6 +538,101 @@ let allTrades = [];
 let tradesCurrentPage = 1;
 const TRADES_PAGE_SIZE = 10;
 
+let selectedBotFilter = 'all';
+
+function getBotBadgeHtml(botName) {
+    const isScalper = (botName || 'classic').toLowerCase() === 'scalper';
+    if (isScalper) {
+        return '<span style="font-size: 0.66rem; padding: 2px 6px; border-radius: 5px; background: rgba(168, 85, 247, 0.22); color: #c084fc; border: 1px solid rgba(168, 85, 247, 0.4); font-weight: 700;">🟣 SCALPER</span>';
+    }
+    return '<span style="font-size: 0.66rem; padding: 2px 6px; border-radius: 5px; background: rgba(59, 130, 246, 0.22); color: #60a5fa; border: 1px solid rgba(59, 130, 246, 0.4); font-weight: 700;">🔵 CLÁSICO</span>';
+}
+
+function renderBotComparison(comp) {
+    const cardsEl = document.getElementById('bot-comparison-cards');
+    const verdictEl = document.getElementById('bot-comparison-verdict');
+    if (!cardsEl || !comp) return;
+
+    if (verdictEl) {
+        verdictEl.textContent = comp.winner_reason || 'Comparativa en vivo';
+        if (comp.winner === 'classic') {
+            verdictEl.style.background = 'rgba(59, 130, 246, 0.22)';
+            verdictEl.style.color = '#60a5fa';
+        } else if (comp.winner === 'scalper') {
+            verdictEl.style.background = 'rgba(168, 85, 247, 0.22)';
+            verdictEl.style.color = '#c084fc';
+        } else {
+            verdictEl.style.background = 'rgba(148, 163, 184, 0.18)';
+            verdictEl.style.color = '#cbd5e1';
+        }
+    }
+
+    const bots = [
+        { key: 'classic', data: comp.classic, icon: '🔵', accent: 'rgba(59, 130, 246, 0.45)', titleColor: '#60a5fa' },
+        { key: 'scalper', data: comp.scalper, icon: '🟣', accent: 'rgba(168, 85, 247, 0.45)', titleColor: '#c084fc' }
+    ];
+
+    cardsEl.innerHTML = bots.map(b => {
+        const d = b.data || {};
+        const isWinner = comp.winner === b.key;
+        const recPnl = parseFloat(d.recent_net_pnl || 0);
+        const recRoi = parseFloat(d.recent_roi_pct || 0);
+        const totPnl = parseFloat(d.net_pnl || 0);
+        const recColor = recPnl >= 0 ? 'var(--accent-green)' : 'var(--accent-red)';
+        const totColor = totPnl >= 0 ? 'var(--accent-green)' : 'var(--accent-red)';
+        const winnerBadge = isWinner
+            ? '<span style="font-size: 0.68rem; padding: 2px 8px; border-radius: 999px; background: rgba(16, 185, 129, 0.22); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.45); font-weight: 800;">🏆 MÁS RENTABLE</span>'
+            : '';
+
+        return `
+            <div style="padding: 0.9rem 1rem; border-radius: 10px; background: rgba(255,255,255,0.03); border: 1px solid ${isWinner ? 'rgba(16, 185, 129, 0.45)' : b.accent};">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.65rem; gap: 0.5rem;">
+                    <div style="display: flex; align-items: center; gap: 0.45rem;">
+                        <span>${b.icon}</span>
+                        <strong style="color: ${b.titleColor}; font-size: 0.95rem;">${d.label || b.key}</strong>
+                        <span style="font-size: 0.72rem; color: var(--text-secondary);">($${parseFloat(d.capital_usd || 0).toFixed(0)})</span>
+                    </div>
+                    ${winnerBadge}
+                </div>
+                <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.5rem; margin-bottom: 0.6rem;">
+                    <div>
+                        <div style="font-size: 0.7rem; color: var(--text-secondary);">PnL Neto (v2 Opt.)</div>
+                        <div style="font-size: 1rem; font-weight: 800; color: ${recColor};">${recPnl >= 0 ? '+' : ''}$${recPnl.toFixed(4)}</div>
+                    </div>
+                    <div>
+                        <div style="font-size: 0.7rem; color: var(--text-secondary);">ROI % (v2 Opt.)</div>
+                        <div style="font-size: 1rem; font-weight: 800; color: ${recColor};">${recRoi >= 0 ? '+' : ''}${recRoi.toFixed(2)}%</div>
+                    </div>
+                    <div>
+                        <div style="font-size: 0.7rem; color: var(--text-secondary);">Win Rate (v2)</div>
+                        <div style="font-size: 1rem; font-weight: 800; color: #ffffff;">${parseFloat(d.recent_win_rate || 0).toFixed(1)}% <span style="font-size: 0.72rem; color: var(--text-secondary);">(${d.recent_wins || 0}/${d.recent_cycles || 0})</span></div>
+                    </div>
+                </div>
+                <div style="display: flex; justify-content: space-between; font-size: 0.74rem; color: var(--text-secondary); border-top: 1px solid rgba(255,255,255,0.06); padding-top: 0.45rem;">
+                    <span>Histórico: <strong style="color: ${totColor};">${totPnl >= 0 ? '+' : ''}$${totPnl.toFixed(2)}</strong> (${d.cycles || 0} ciclos)</span>
+                    <span>PF: <strong style="color: #e2e8f0;">${parseFloat(d.profit_factor || 0).toFixed(2)}</strong> • Fees: $${parseFloat(d.fees || 0).toFixed(2)}</span>
+                </div>
+            </div>
+        `;
+    }).join('');
+}
+
+document.querySelectorAll('.bot-filter-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+        selectedBotFilter = btn.getAttribute('data-bot-filter') || 'all';
+        document.querySelectorAll('.bot-filter-btn').forEach(b => {
+            const active = b === btn;
+            b.classList.toggle('btn-primary', active);
+            b.classList.toggle('btn-secondary', !active);
+            b.classList.toggle('active', active);
+        });
+        cyclesCurrentPage = 1;
+        tradesCurrentPage = 1;
+        renderClosedCycles();
+        renderTrades();
+    });
+});
+
 function renderClosedCycles(cycles) {
     const grid = document.getElementById('closed-cycles-grid');
     const paginationBar = document.getElementById('cycles-pagination-bar');
@@ -550,20 +646,24 @@ function renderClosedCycles(cycles) {
         allClosedCycles = cycles || [];
     }
 
+    const filteredCycles = selectedBotFilter === 'all'
+        ? allClosedCycles
+        : allClosedCycles.filter(c => (c.bot || 'classic').toLowerCase() === selectedBotFilter);
+
     grid.innerHTML = '';
 
-    if (!allClosedCycles || allClosedCycles.length === 0) {
-        grid.innerHTML = '<div class="loading-placeholder">Aún no hay ventas cerradas que emparejen compras previas.</div>';
+    if (!filteredCycles || filteredCycles.length === 0) {
+        grid.innerHTML = '<div class="loading-placeholder">Aún no hay ventas cerradas para este filtro.</div>';
         if (paginationBar) paginationBar.style.display = 'none';
         return;
     }
 
-    const totalPages = Math.max(1, Math.ceil(allClosedCycles.length / CYCLES_PAGE_SIZE));
+    const totalPages = Math.max(1, Math.ceil(filteredCycles.length / CYCLES_PAGE_SIZE));
     if (cyclesCurrentPage > totalPages) cyclesCurrentPage = 1;
 
     const startIdx = (cyclesCurrentPage - 1) * CYCLES_PAGE_SIZE;
-    const endIdx = Math.min(startIdx + CYCLES_PAGE_SIZE, allClosedCycles.length);
-    const pageItems = allClosedCycles.slice(startIdx, endIdx);
+    const endIdx = Math.min(startIdx + CYCLES_PAGE_SIZE, filteredCycles.length);
+    const pageItems = filteredCycles.slice(startIdx, endIdx);
 
     pageItems.forEach(c => {
         const pnlUsd = c.pnl_usd || 0.0;
@@ -597,8 +697,9 @@ function renderClosedCycles(cycles) {
                 <div style="display: flex; align-items: center; gap: 0.75rem;">
                     <span style="font-size: 1.25rem;">🪙</span>
                     <div>
-                        <div style="display: flex; align-items: center; gap: 0.5rem;">
+                        <div style="display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap;">
                             <span style="font-weight: 800; font-size: 1rem; color: #ffffff;">${c.symbol}</span>
+                            ${getBotBadgeHtml(c.bot)}
                             <span class="regime-tag ${isWin ? 'trending' : 'highvolatility'}" style="font-size: 0.68rem; padding: 2px 6px;">
                                 ${isWin ? 'GANANCIA NETA' : 'STOP LOSS'}
                             </span>
@@ -687,21 +788,25 @@ function renderTrades(trades) {
     const prevBtn = document.getElementById('trades-prev-btn');
     const nextBtn = document.getElementById('trades-next-btn');
 
-    if (!allTrades || allTrades.length === 0) {
+    const filteredTrades = selectedBotFilter === 'all'
+        ? allTrades
+        : allTrades.filter(t => (t.bot || 'classic').toLowerCase() === selectedBotFilter);
+
+    if (!filteredTrades || filteredTrades.length === 0) {
         const msg = selectedDate 
             ? `No se han registrado operaciones el día ${selectedDate}.`
-            : "No se han registrado operaciones en SQLite aún.";
+            : "No se han registrado operaciones para este filtro.";
         tradesTbody.innerHTML = `<tr><td colspan="7" class="loading-placeholder">${msg}</td></tr>`;
         if (paginationBar) paginationBar.style.display = 'none';
         return;
     }
 
-    const totalPages = Math.max(1, Math.ceil(allTrades.length / TRADES_PAGE_SIZE));
+    const totalPages = Math.max(1, Math.ceil(filteredTrades.length / TRADES_PAGE_SIZE));
     if (tradesCurrentPage > totalPages) tradesCurrentPage = 1;
 
     const startIdx = (tradesCurrentPage - 1) * TRADES_PAGE_SIZE;
-    const endIdx = Math.min(startIdx + TRADES_PAGE_SIZE, allTrades.length);
-    const pageTrades = allTrades.slice(startIdx, endIdx);
+    const endIdx = Math.min(startIdx + TRADES_PAGE_SIZE, filteredTrades.length);
+    const pageTrades = filteredTrades.slice(startIdx, endIdx);
 
     pageTrades.forEach(trade => {
         const row = document.createElement('tr');
@@ -768,7 +873,10 @@ function renderTrades(trades) {
                 <div style="font-weight: 700;">#${trade.order_id}</div>
                 ${linkedHtml}
             </td>
-            <td style="font-weight: 600;">${trade.symbol}</td>
+            <td>
+                <div style="font-weight: 600;">${trade.symbol}</div>
+                <div style="margin-top: 3px;">${getBotBadgeHtml(trade.bot)}</div>
+            </td>
             <td><span class="side-badge ${side.toLowerCase()}">${side}</span></td>
             <td>${priceComparisonHtml}</td>
             <td>

@@ -320,11 +320,14 @@ def _link_orders_buy_sell(all_orders: List[Dict[str, Any]], live_prices: Optiona
     chronological = [dict(o) for o in all_orders]
     chronological.sort(key=lambda x: str(x.get("timestamp", "")))
 
-    buy_queues: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    buy_queues: Dict[tuple[str, str], List[Dict[str, Any]]] = defaultdict(list)
     closed_cycles: List[Dict[str, Any]] = []
+    fee_rate = float(getattr(settings, "EFFECTIVE_FEE_PCT", 0.075)) / 100.0
 
     for order in chronological:
         sym = str(order.get("symbol", ""))
+        bot_name = str(order.get("bot", "classic")).lower()
+        order["bot"] = bot_name
         side = str(order.get("side", "BUY")).upper()
         price = float(order.get("price") or 0.0)
         qty = float(order.get("quantity") or 0.0)
@@ -337,10 +340,11 @@ def _link_orders_buy_sell(all_orders: List[Dict[str, Any]], live_prices: Optiona
         order["linked_text"] = ""
         order["trade_status"] = "OPEN" if side == "BUY" else "UNLINKED_SELL"
 
+        q_key = (bot_name, sym)
         if side == "BUY" and price > 0 and qty > 0:
             order["_rem_qty"] = qty
             order["_matched_sells"] = []
-            buy_queues[sym].append(order)
+            buy_queues[q_key].append(order)
         elif side == "SELL" and price > 0 and qty > 0:
             rem_to_match = qty
             matched_cost_usd = 0.0
@@ -348,7 +352,7 @@ def _link_orders_buy_sell(all_orders: List[Dict[str, Any]], live_prices: Optiona
             matched_buy_ids: List[Any] = []
             matched_details: List[Dict[str, Any]] = []
 
-            queue = buy_queues[sym]
+            queue = buy_queues[q_key]
             while rem_to_match > 1e-8 and queue:
                 buy_lot = queue[0]
                 take_qty = min(rem_to_match, buy_lot["_rem_qty"])
@@ -387,14 +391,18 @@ def _link_orders_buy_sell(all_orders: List[Dict[str, Any]], live_prices: Optiona
             if matched_qty > 0:
                 avg_buy_price = matched_cost_usd / matched_qty
                 sell_proceeds_usd = price * matched_qty
-                realized_pnl_usd = sell_proceeds_usd - matched_cost_usd
-                realized_pnl_pct = ((price - avg_buy_price) / avg_buy_price) * 100.0 if avg_buy_price > 0 else 0.0
+                gross_pnl_usd = sell_proceeds_usd - matched_cost_usd
+                total_fee_usd = (matched_cost_usd + sell_proceeds_usd) * fee_rate
+                realized_pnl_usd = gross_pnl_usd - total_fee_usd
+                realized_pnl_pct = (realized_pnl_usd / matched_cost_usd) * 100.0 if matched_cost_usd > 0 else 0.0
 
                 order["trade_status"] = "CLOSED_SELL"
                 order["buy_price"] = round(avg_buy_price, 4)
                 order["sell_price"] = round(price, 4)
                 order["buy_cost_usd"] = round(matched_cost_usd, 2)
                 order["sell_value_usd"] = round(sell_proceeds_usd, 2)
+                order["fee_usd"] = round(total_fee_usd, 4)
+                order["gross_pnl_usd"] = round(gross_pnl_usd, 4)
                 order["pnl_usd"] = round(realized_pnl_usd, 4)
                 order["pnl_pct"] = round(realized_pnl_pct, 2)
                 order["linked_order_ids"] = matched_buy_ids
@@ -408,6 +416,7 @@ def _link_orders_buy_sell(all_orders: List[Dict[str, Any]], live_prices: Optiona
 
                 closed_cycles.append({
                     "sell_order_id": order.get("order_id"),
+                    "bot": bot_name,
                     "symbol": sym,
                     "timestamp": order.get("timestamp"),
                     "quantity": round(matched_qty, 6),
@@ -415,6 +424,8 @@ def _link_orders_buy_sell(all_orders: List[Dict[str, Any]], live_prices: Optiona
                     "sell_price": round(price, 4),
                     "buy_cost_usd": round(matched_cost_usd, 2),
                     "sell_value_usd": round(sell_proceeds_usd, 2),
+                    "fee_usd": round(total_fee_usd, 4),
+                    "gross_pnl_usd": round(gross_pnl_usd, 4),
                     "pnl_usd": round(realized_pnl_usd, 4),
                     "pnl_pct": round(realized_pnl_pct, 2),
                     "linked_buy_ids": matched_buy_ids,
@@ -517,30 +528,35 @@ async def get_dashboard_data(username: str = Depends(verify_session)) -> Dict[st
             logger.debug(f"DASHBOARD | Could not get strategy for {symbol}: {e}")
             symbol_strategies[symbol] = settings.TRADING_STRATEGY
 
-    # 4. SQLite query to get the last orders (merging scalper DB in production)
+    # 4. SQLite query to get orders (merging classic & scalper DBs with bot attribution)
     recent_trades: List[Dict[str, Any]] = []
     closed_cycles: List[Dict[str, Any]] = []
     try:
+        default_bot = "scalper" if getattr(settings, "ENABLE_MARKET_SCANNER", False) else "classic"
         cursor = await db.execute(
-            "SELECT order_id, symbol, side, price, quantity, rsi, timestamp FROM orders ORDER BY timestamp DESC LIMIT 10"
+            "SELECT order_id, symbol, side, price, quantity, rsi, timestamp FROM orders ORDER BY timestamp DESC LIMIT 300"
         )
         rows = await cursor.fetchall()
-        recent_trades = [dict(row) for row in rows]
+        for row in rows:
+            d_row = dict(row)
+            d_row["bot"] = default_bot
+            recent_trades.append(d_row)
         api_key = getattr(settings, "BINANCE_API_KEY", None)
         if isinstance(api_key, str) and api_key and "mock" not in api_key.lower():
             import os
             import sqlite3
             seen_ids = {t.get("order_id") for t in recent_trades}
-            for extra_db in ("data/vinbot_scalper.db", "data/vinbot_classic.db"):
+            for extra_db, bot_tag in (("data/vinbot_scalper.db", "scalper"), ("data/vinbot_classic.db", "classic")):
                 if os.path.exists(extra_db):
                     try:
                         with sqlite3.connect(extra_db) as sconn:
                             sconn.row_factory = sqlite3.Row
                             erows = sconn.execute(
-                                "SELECT order_id, symbol, side, price, quantity, rsi, timestamp FROM orders ORDER BY timestamp DESC LIMIT 100"
+                                "SELECT order_id, symbol, side, price, quantity, rsi, timestamp FROM orders ORDER BY timestamp DESC LIMIT 300"
                             ).fetchall()
                             for er in erows:
                                 d_er = dict(er)
+                                d_er["bot"] = bot_tag
                                 if d_er.get("order_id") not in seen_ids:
                                     recent_trades.append(d_er)
                                     seen_ids.add(d_er.get("order_id"))
@@ -678,7 +694,79 @@ async def get_dashboard_data(username: str = Depends(verify_session)) -> Dict[st
 
     if recent_trades:
         recent_trades, closed_cycles = _link_orders_buy_sell(recent_trades, live_prices)
-        recent_trades = recent_trades[:20]
+        recent_trades = recent_trades[:40]
+
+    # 7.5 Per-Bot Profitability Comparison (Classic Core vs Satellite Scalper)
+    def _summarize_bot_cycles(bot_key: str, label: str, capital_usd: float) -> Dict[str, Any]:
+        b_cycles = [c for c in closed_cycles if c.get("bot", "classic") == bot_key]
+        wins = [c for c in b_cycles if float(c.get("pnl_usd", 0.0)) > 0]
+        losses = [c for c in b_cycles if float(c.get("pnl_usd", 0.0)) <= 0]
+        net_pnl = sum(float(c.get("pnl_usd", 0.0)) for c in b_cycles)
+        gross_pnl = sum(float(c.get("gross_pnl_usd", c.get("pnl_usd", 0.0))) for c in b_cycles)
+        fees = sum(float(c.get("fee_usd", 0.0)) for c in b_cycles)
+        gross_win = sum(float(c.get("pnl_usd", 0.0)) for c in wins)
+        gross_loss = abs(sum(float(c.get("pnl_usd", 0.0)) for c in losses))
+        pf = round(gross_win / gross_loss, 2) if gross_loss > 0 else (99.0 if gross_win > 0 else 0.0)
+        wr = round((len(wins) / len(b_cycles)) * 100.0, 1) if b_cycles else 0.0
+        roi_pct = round((net_pnl / capital_usd) * 100.0, 2) if capital_usd > 0 else 0.0
+
+        # Post-optimization stats (since 2026-11-20)
+        rec = [c for c in b_cycles if str(c.get("timestamp", "")) >= "2026-11-20"]
+        rec_wins = [c for c in rec if float(c.get("pnl_usd", 0.0)) > 0]
+        rec_net = sum(float(c.get("pnl_usd", 0.0)) for c in rec)
+        rec_wr = round((len(rec_wins) / len(rec)) * 100.0, 1) if rec else 0.0
+        rec_roi = round((rec_net / capital_usd) * 100.0, 2) if capital_usd > 0 else 0.0
+
+        return {
+            "bot": bot_key,
+            "label": label,
+            "capital_usd": capital_usd,
+            "cycles": len(b_cycles),
+            "wins": len(wins),
+            "losses": len(losses),
+            "win_rate": wr,
+            "net_pnl": round(net_pnl, 4),
+            "gross_pnl": round(gross_pnl, 4),
+            "fees": round(fees, 4),
+            "roi_pct": roi_pct,
+            "profit_factor": pf,
+            "recent_cycles": len(rec),
+            "recent_wins": len(rec_wins),
+            "recent_win_rate": rec_wr,
+            "recent_net_pnl": round(rec_net, 4),
+            "recent_roi_pct": rec_roi,
+        }
+
+    classic_cap = float(getattr(settings, "ALLOCATED_CAPITAL", 120.0))
+    scalper_cap = 30.0
+    classic_stats = _summarize_bot_cycles("classic", "VinBot Clásico (Core)", classic_cap)
+    scalper_stats = _summarize_bot_cycles("scalper", "VinBot Scalper (Satellite)", scalper_cap)
+
+    if classic_stats["recent_cycles"] == 0 and scalper_stats["recent_cycles"] == 0:
+        winner_bot = "tie"
+        winner_reason = "Esperando operaciones cerradas de ambos bots"
+    elif scalper_stats["recent_cycles"] == 0:
+        winner_bot = "classic"
+        winner_reason = f"Clásico lidera con +${classic_stats['recent_net_pnl']:.4f} ({classic_stats['recent_win_rate']}% WR); Scalper aún sin cierres nuevos"
+    elif classic_stats["recent_cycles"] == 0:
+        winner_bot = "scalper"
+        winner_reason = f"Scalper lidera con +${scalper_stats['recent_net_pnl']:.4f} ({scalper_stats['recent_win_rate']}% WR)"
+    elif classic_stats["recent_roi_pct"] > scalper_stats["recent_roi_pct"]:
+        winner_bot = "classic"
+        winner_reason = f"Clásico lidera por ROI ({classic_stats['recent_roi_pct']:+.2f}% vs {scalper_stats['recent_roi_pct']:+.2f}%)"
+    elif scalper_stats["recent_roi_pct"] > classic_stats["recent_roi_pct"]:
+        winner_bot = "scalper"
+        winner_reason = f"Scalper lidera por ROI ({scalper_stats['recent_roi_pct']:+.2f}% vs {classic_stats['recent_roi_pct']:+.2f}%)"
+    else:
+        winner_bot = "tie"
+        winner_reason = "Empate técnico en rentabilidad ROI %"
+
+    bot_comparison = {
+        "classic": classic_stats,
+        "scalper": scalper_stats,
+        "winner": winner_bot,
+        "winner_reason": winner_reason,
+    }
 
     # Active open positions tracked in RiskManager
     active_positions: Dict[str, Any] = {}
@@ -729,6 +817,7 @@ async def get_dashboard_data(username: str = Depends(verify_session)) -> Dict[st
         "scanner_info": scanner_info,
         "recent_trades": recent_trades,
         "closed_cycles": closed_cycles,
+        "bot_comparison": bot_comparison,
         "ml_insights": ml_insights,
         "wallet": wallet,
         "broker": getattr(settings, "BROKER_BACKEND", "binance").lower(),
