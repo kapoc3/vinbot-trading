@@ -323,6 +323,21 @@ async def dummy_strategy_callback(data: Dict[str, Any]):
                             await rsi_strategy.update_position(symbol, False)
                             await risk_manager.clear_entry_price(symbol)
                             return
+
+                        # Fee Protection Guard: never let a regular STRATEGY_SELL close at a net fee loss
+                        entry_p_check = risk_manager.entry_prices.get(symbol, 0.0)
+                        if settings.ACCOUNT_FOR_FEES_IN_TP and entry_p_check > 0 and close_price > 0:
+                            est_gross, est_fees, est_net = risk_manager.calculate_net_trade_pnl(
+                                entry_p_check, close_price, qty_num
+                            )
+                            min_profit_floor = max(0.0, float(getattr(settings, "MIN_PROFIT_USD", 0.0)))
+                            if est_net <= min_profit_floor:
+                                logger.info(
+                                    f"FEE GUARD | {symbol} STRATEGY_SELL blocked: Est. Net PnL ${est_net:.4f} "
+                                    f"(Gross ${est_gross:.4f} - Fees ${est_fees:.4f}) <= floor ${min_profit_floor:.4f}. "
+                                    f"Holding for profitable TP or Hard SL."
+                                )
+                                return
                     else:
                         logger.warning(f"EXECUTION | SELL Signal but NO position tracked in RiskManager for {symbol}. Resetting state.")
                         # Auto-sync strategy state to avoid ghost signals

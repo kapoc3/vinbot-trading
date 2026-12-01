@@ -322,8 +322,14 @@ class RiskManager:
         """Check if trailing TP is enabled."""
         return settings.ENABLE_TRAILING_TP and symbol in self.entry_prices
 
+    def _get_fee_protected_floor(self, entry_price: float, buffer_pct: float = 0.15) -> float:
+        """Minimum exit price that covers round-trip Binance fees plus a small net profit buffer."""
+        fee_rate = settings.EFFECTIVE_FEE_PCT / 100.0
+        be_factor = (1.0 + fee_rate) / max(1e-9, (1.0 - fee_rate))
+        return entry_price * be_factor * (1.0 + (buffer_pct / 100.0))
+
     def activate_trailing_tp(self, symbol: str, current_price: float, atr: Optional[float] = None):
-        """Activate trailing TP when profit threshold is reached."""
+        """Activate trailing TP when net profit threshold is reached, floored above Break-Even + Fees."""
         if not settings.ENABLE_TRAILING_TP:
             return
 
@@ -331,11 +337,17 @@ class RiskManager:
         if not entry_price:
             return
 
-        pnl_pct = ((current_price - entry_price) / entry_price) * 100
+        gross_pnl_pct = ((current_price - entry_price) / entry_price) * 100.0
+        fee_rate = settings.EFFECTIVE_FEE_PCT / 100.0
+        cost = entry_price * (1.0 + fee_rate)
+        revenue = current_price * (1.0 - fee_rate)
+        net_pnl_pct = ((revenue - cost) / cost) * 100.0
+        pnl_pct = net_pnl_pct if settings.ACCOUNT_FOR_FEES_IN_TP else gross_pnl_pct
 
         if pnl_pct >= settings.TRAILING_TP_ACTIVATION_PCT:
             atr_distance = (atr or (current_price * 0.01)) * settings.TRAILING_TP_ATR_MULTIPLIER
-            trailing_level = current_price - atr_distance
+            be_floor = self._get_fee_protected_floor(entry_price)
+            trailing_level = max(current_price - atr_distance, be_floor)
 
             self.trailing_tp_state[symbol] = {
                 "highest_price": current_price,
@@ -343,10 +355,13 @@ class RiskManager:
                 "is_active": True,
                 "activation_price": current_price
             }
-            logger.info(f"RISK | Trailing TP activated for {symbol} at {current_price:.2f} (pnl: {pnl_pct:.2f}%, trailing_level: {trailing_level:.2f})")
+            logger.info(
+                f"RISK | Trailing TP activated for {symbol} at {current_price:.4f} "
+                f"(net_pnl: {net_pnl_pct:.2f}%, trailing_level: {trailing_level:.4f}, be_floor: {be_floor:.4f})"
+            )
 
     def update_trailing_tp(self, symbol: str, current_price: float, atr: Optional[float] = None):
-        """Update trailing TP level when price makes new high."""
+        """Update trailing TP level monotonically when price makes new high (never below BE+Fees)."""
         if symbol not in self.trailing_tp_state:
             return
 
@@ -355,15 +370,17 @@ class RiskManager:
             return
 
         if current_price > state["highest_price"]:
+            entry_price = self.entry_prices.get(symbol, 0.0)
             atr_distance = (atr or (current_price * 0.01)) * settings.TRAILING_TP_ATR_MULTIPLIER
-            new_trailing_level = current_price - atr_distance
+            be_floor = self._get_fee_protected_floor(entry_price) if entry_price > 0 else 0.0
+            new_trailing_level = max(state["trailing_level"], current_price - atr_distance, be_floor)
 
             self.trailing_tp_state[symbol]["highest_price"] = current_price
             self.trailing_tp_state[symbol]["trailing_level"] = new_trailing_level
-            logger.info(f"RISK | Trailing TP updated for {symbol}: new_high={current_price:.2f}, trailing_level={new_trailing_level:.2f}")
+            logger.info(f"RISK | Trailing TP updated for {symbol}: new_high={current_price:.4f}, trailing_level={new_trailing_level:.4f}")
 
     def check_trailing_tp(self, symbol: str, current_price: float) -> Optional[Dict[str, Any]]:
-        """Check if trailing TP is triggered."""
+        """Check if trailing TP is triggered (never exits at a net fee loss)."""
         if symbol not in self.trailing_tp_state:
             return None
 
@@ -374,16 +391,28 @@ class RiskManager:
         trailing_level = state.get("trailing_level", 0)
 
         if current_price <= trailing_level:
-            entry_price = self.entry_prices.get(symbol, 0)
-            pnl_pct = ((current_price - entry_price) / entry_price) * 100 if entry_price > 0 else 0
-            qty = self.position_data.get(symbol, {}).get("current_qty", 0)
+            entry_price = self.entry_prices.get(symbol, 0.0)
+            qty = float(self.position_data.get(symbol, {}).get("current_qty", 0.0))
+            gross_pnl, total_fees, net_pnl = self.calculate_net_trade_pnl(entry_price, current_price, qty)
+            net_pnl_pct = (net_pnl / (entry_price * qty)) * 100.0 if (entry_price * qty) > 0 else 0.0
+            min_profit = max(0.0, float(getattr(settings, "MIN_PROFIT_USD", 0.0)))
 
-            logger.warning(f"RISK | TRAILING TP triggered for {symbol} at {current_price:.2f} (level: {trailing_level:.2f}, pnl: {pnl_pct:.2f}%)")
+            if settings.ACCOUNT_FOR_FEES_IN_TP and net_pnl <= min_profit:
+                logger.info(
+                    f"FEE GUARD | {symbol} TRAILING_TP skipped: Net PnL ${net_pnl:.4f} "
+                    f"(Fees ${total_fees:.4f}) <= floor ${min_profit:.4f}"
+                )
+                return None
+
+            logger.warning(
+                f"RISK | TRAILING TP triggered for {symbol} at {current_price:.4f} "
+                f"(level: {trailing_level:.4f}, net_pnl: +{net_pnl_pct:.2f}% / +${net_pnl:.4f})"
+            )
 
             # Deactivate trailing TP after trigger
             self.trailing_tp_state[symbol]["is_active"] = False
 
-            return {"signal": "TRAILING_TP", "pnl": pnl_pct, "quantity": qty, "is_final": True}
+            return {"signal": "TRAILING_TP", "pnl": net_pnl_pct, "quantity": qty, "is_final": True}
 
         return None
 
