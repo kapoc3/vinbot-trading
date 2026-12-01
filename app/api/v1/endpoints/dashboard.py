@@ -1,4 +1,7 @@
+import os
+import json
 import time
+import sqlite3
 import logging
 import hashlib
 from typing import Dict, Any, List, Optional
@@ -859,7 +862,7 @@ async def get_dashboard_data(username: str = Depends(verify_session)) -> Dict[st
         "winner_reason": winner_reason,
     }
 
-    # Active open positions tracked in RiskManager
+    # Active open positions tracked in RiskManager (Classic) + Scalper SQLite state
     active_positions: Dict[str, Any] = {}
     for sym, pos_data in risk_manager.position_data.items():
         entry_p = risk_manager.entry_prices.get(sym, 0.0)
@@ -870,6 +873,8 @@ async def get_dashboard_data(username: str = Depends(verify_session)) -> Dict[st
             unrealized_pct = ((cur_p - entry_p) / entry_p) * 100.0 if entry_p > 0 else 0.0
             active_positions[sym] = {
                 "symbol": sym,
+                "bot": "classic",
+                "bot_label": "VinBot Clásico",
                 "entry_price": entry_p,
                 "current_price": cur_p,
                 "quantity": curr_q,
@@ -880,6 +885,51 @@ async def get_dashboard_data(username: str = Depends(verify_session)) -> Dict[st
                 "tp_hits": int(pos_data.get("tp_hits", 0)),
                 "entry_time": str(pos_data.get("entry_time", "")),
             }
+
+    # Also read active positions from vinbot_scalper.db so both bots appear live in the Dashboard
+    try:
+        scalper_db_path = "data/vinbot_scalper.db"
+        if os.path.exists(scalper_db_path):
+            s_conn = sqlite3.connect(scalper_db_path)
+            s_cur = s_conn.cursor()
+            s_cur.execute("SELECT key, value FROM bot_state WHERE key LIKE '%_pos_meta' OR key LIKE '%_entry_price' OR key LIKE '%_in_position'")
+            s_rows = dict(s_cur.fetchall())
+            s_conn.close()
+
+            for k, raw_val in s_rows.items():
+                if not k.endswith("_pos_meta"):
+                    continue
+                sym_lower = k[:-len("_pos_meta")]
+                sym_upper = sym_lower.upper()
+                if sym_upper in active_positions:
+                    continue
+                try:
+                    in_pos = json.loads(s_rows.get(f"{sym_lower}_in_position", "false"))
+                    entry_p = float(json.loads(s_rows.get(f"{sym_lower}_entry_price", "0.0")) or 0.0)
+                    pos_meta = json.loads(raw_val) if raw_val else {}
+                except Exception:
+                    continue
+                curr_q = float(pos_meta.get("current_qty", 0.0) or 0.0) if isinstance(pos_meta, dict) else 0.0
+                if in_pos and entry_p > 0 and curr_q > 0:
+                    cur_p = float(live_prices.get(sym_upper) or pos_meta.get("current_price") or entry_p)
+                    unrealized_usd = (cur_p - entry_p) * curr_q
+                    unrealized_pct = ((cur_p - entry_p) / entry_p) * 100.0 if entry_p > 0 else 0.0
+                    active_positions[sym_upper] = {
+                        "symbol": sym_upper,
+                        "bot": "scalper",
+                        "bot_label": "VinBot Scalper",
+                        "entry_price": entry_p,
+                        "current_price": cur_p,
+                        "quantity": curr_q,
+                        "value_usd": round(cur_p * curr_q, 2),
+                        "unrealized_pnl_usd": round(unrealized_usd, 4),
+                        "unrealized_pnl_pct": round(unrealized_pct, 2),
+                        "sl_price": round(float(pos_meta.get("sl_price", 0.0) or 0.0), 4),
+                        "tp_hits": int(pos_meta.get("tp_hits", 0) or 0),
+                        "entry_time": str(pos_meta.get("entry_time", "")),
+                    }
+    except Exception as e:
+        logger.debug(f"DASHBOARD | Could not read scalper active positions: {e}")
 
     scanner_info = {
         "enabled": getattr(settings, "ENABLE_MARKET_SCANNER", False),

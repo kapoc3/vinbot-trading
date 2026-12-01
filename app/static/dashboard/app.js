@@ -1328,16 +1328,22 @@ function renderActivePositions(activePositions, data) {
         const sign = isWin ? '+' : '';
         const color = isWin ? 'var(--accent-green)' : 'var(--accent-red)';
         
+        const isScalper = pos.bot === 'scalper';
+        const botBadge = isScalper
+            ? '<span style="font-size: 0.7rem; padding: 2px 8px; border-radius: 999px; background: rgba(168, 85, 247, 0.22); color: #d8b4fe; border: 1px solid rgba(168, 85, 247, 0.45); font-weight: 700;">🟣 SCALPER</span>'
+            : '<span style="font-size: 0.7rem; padding: 2px 8px; border-radius: 999px; background: rgba(59, 130, 246, 0.22); color: #93c5fd; border: 1px solid rgba(59, 130, 246, 0.45); font-weight: 700;">🔵 CLÁSICO</span>';
+        
         const card = document.createElement('div');
         card.className = 'position-card clickable-card';
-        card.title = `Clic para ver análisis detallado y controles de ${sym}`;
+        card.title = `Operada por ${pos.bot_label || (isScalper ? 'VinBot Scalper' : 'VinBot Clásico')} — Clic para ver detalle de ${sym}`;
         card.onclick = () => openSymbolModal(sym);
         card.innerHTML = `
             <div style="display: flex; align-items: center; gap: 0.85rem; flex: 1; min-width: 240px;">
                 <span style="font-size: 1.5rem;">🪙</span>
                 <div>
-                    <div style="display: flex; align-items: center; gap: 0.5rem;">
+                    <div style="display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap;">
                         <span style="font-weight: 800; font-size: 1.1rem; color: #ffffff;">${sym}</span>
+                        ${botBadge}
                         <span class="regime-tag trending" style="font-size: 0.7rem; padding: 2px 6px;">EN CARTERA</span>
                     </div>
                     <div style="font-size: 0.8rem; color: var(--text-secondary);">
