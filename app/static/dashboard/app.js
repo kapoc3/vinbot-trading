@@ -110,40 +110,52 @@ function updateUI(data) {
         navTradesPill.textContent = `${data.recent_trades.length}`;
     }
 
-    // Update System Tab Information
+    // Update System Tab Information (Consistent Per-Bot View: Core + Satellite)
     const dist = data.capital_distribution || null;
     const sysProfilePill = document.getElementById('system-profile-pill');
-    if (sysProfilePill && data.bot_profile) sysProfilePill.textContent = data.bot_profile;
+    if (sysProfilePill) {
+        if (dist) {
+            sysProfilePill.textContent = `CORE ${Math.round(dist.classic.pct_of_allocated || 0)}% • SATELLITE ${Math.round(dist.scalper.pct_of_allocated || 0)}%`;
+        } else if (data.bot_profile) {
+            sysProfilePill.textContent = data.bot_profile;
+        }
+    }
     const sysProfileDesc = document.getElementById('system-profile-desc');
     if (sysProfileDesc) {
         if (dist) {
-            sysProfileDesc.textContent = data.scanner_enabled
-                ? `Modo Satélite (${dist.scalper.pct_of_allocated}% del capital asignado) con rotación en altcoins líquidas.`
-                : `Modo Core (${dist.classic.pct_of_allocated}% del capital asignado) en activos consolidados (${(dist.classic.symbols || []).join(', ')}).`;
+            sysProfileDesc.textContent = `Arquitectura dual activa: Clásico (${(dist.classic.symbols || []).join(', ')}) + Scalper (${(dist.scalper.symbols || []).join(', ')} + rotación).`;
         } else {
-            sysProfileDesc.textContent = data.scanner_enabled 
-                ? 'Modo Satélite Hot Momentum con rotación continua en líderes de Binance.' 
-                : 'Modo Core en activos consolidados de bajo riesgo (BTC, ETH, SOL).';
+            sysProfileDesc.textContent = 'Arquitectura Core + Satellite operando en paralelo.';
         }
     }
     const sysCapVal = document.getElementById('system-capital-val');
     if (sysCapVal) {
         if (dist) {
-            const cap = data.scanner_enabled ? dist.scalper.allocated_usd : dist.classic.allocated_usd;
-            sysCapVal.textContent = `$${parseFloat(cap || 0).toFixed(2)} USD`;
+            sysCapVal.innerHTML = `<span style="color:#60a5fa;">🔵 $${parseFloat(dist.classic.allocated_usd || 0).toFixed(0)}</span> + <span style="color:#c084fc;">🟣 $${parseFloat(dist.scalper.allocated_usd || 0).toFixed(0)}</span> = <strong style="color:#ffffff;">$${parseFloat(dist.total_allocated_usd || 0).toFixed(0)} USD</strong>`;
         } else {
-            sysCapVal.textContent = data.scanner_enabled ? '$30.00 USD' : '$120.00 USD';
+            sysCapVal.textContent = '$150.00 USD';
         }
     }
     renderCapitalDistribution(dist);
+    const sysScanDesc = document.getElementById('system-scanner-desc');
+    if (sysScanDesc && dist && dist.scalper) {
+        const s = dist.scalper;
+        sysScanDesc.textContent = `Rotación automática Top ${s.scanner_top_n || 2} altcoins USDC (${s.scanner_window || '24h'} window, volumen > $10M) exclusiva del bot Scalper.`;
+    }
     const sysScanStatus = document.getElementById('system-scanner-status');
     if (sysScanStatus) {
-        sysScanStatus.textContent = data.scanner_enabled ? '🟢 ACTIVO (Cada 2 horas en 1h window)' : '⚪ Inactivo (Modo Core Fijo)';
-        sysScanStatus.style.color = data.scanner_enabled ? 'var(--accent-green)' : 'var(--text-secondary)';
+        const classicState = data.scanner_enabled ? '🟢 ACTIVO' : '⚪ Fijo (Majors)';
+        const scalperOn = dist && dist.scalper ? !!dist.scalper.scanner_enabled : false;
+        const scalperInt = dist && dist.scalper ? (dist.scalper.scanner_interval_hours || 2) : 2;
+        const scalperState = scalperOn ? `🟢 ACTIVO (cada ${scalperInt}h)` : '⚪ Inactivo';
+        sysScanStatus.innerHTML = `<div style="display:flex;flex-direction:column;gap:0.2rem;font-size:0.86rem;"><span><strong style="color:#60a5fa;">🔵 Clásico:</strong> <span style="color:var(--text-secondary);">${classicState}</span></span><span><strong style="color:#c084fc;">🟣 Scalper:</strong> <span style="color:${scalperOn ? 'var(--accent-green)' : 'var(--text-secondary)'};">${scalperState}</span></span></div>`;
     }
     const sysFeeVal = document.getElementById('system-fee-val');
     if (sysFeeVal && data.scanner_info) {
-        sysFeeVal.textContent = `${data.scanner_info.fee_pct}% (${data.scanner_info.round_trip_factor}x)`;
+        const cFee = `${data.scanner_info.fee_pct}%${data.scanner_info.use_bnb ? ' BNB' : ''}`;
+        const sFee = dist && dist.scalper ? `${dist.scalper.fee_pct ?? 0.1}%` : '0.1%';
+        const sMin = dist && dist.scalper ? `$${parseFloat(dist.scalper.min_profit_usd || 0.05).toFixed(2)}` : '$0.05';
+        sysFeeVal.innerHTML = `<div style="display:flex;flex-direction:column;gap:0.2rem;font-size:0.86rem;"><span><strong style="color:#60a5fa;">🔵 Clásico:</strong> <span style="color:#93c5fd;">${cFee} (BE ${data.scanner_info.round_trip_factor}x)</span></span><span><strong style="color:#c084fc;">🟣 Scalper:</strong> <span style="color:#34d399;">${sFee} • Piso neto +${sMin}</span></span></div>`;
     }
 
     // 1. System Status & Bot Button Toggle

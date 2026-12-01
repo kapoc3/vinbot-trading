@@ -768,9 +768,24 @@ async def get_dashboard_data(username: str = Depends(verify_session)) -> Dict[st
     scalper_symbols = [s.strip().upper() for s in scalper_env.get("TRADING_SYMBOLS", "XRPUSDC,LINKUSDC").split(",") if s.strip()]
     scalper_scanner_on = scalper_env.get("ENABLE_MARKET_SCANNER", "True").lower() == "true"
     try:
+        scalper_scanner_interval = int(scalper_env.get("SCANNER_INTERVAL_HOURS", 2))
+    except (ValueError, TypeError):
+        scalper_scanner_interval = 2
+    try:
+        scalper_scanner_top_n = int(scalper_env.get("SCANNER_TOP_N", 2))
+    except (ValueError, TypeError):
+        scalper_scanner_top_n = 2
+    scalper_scanner_window = scalper_env.get("SCANNER_WINDOW_SIZE", "24h")
+    try:
         scalper_min_profit = float(scalper_env.get("MIN_PROFIT_USD", 0.05))
     except (ValueError, TypeError):
         scalper_min_profit = 0.05
+    try:
+        scalper_base_fee = float(scalper_env.get("BINANCE_FEE_PCT", 0.1))
+    except (ValueError, TypeError):
+        scalper_base_fee = 0.1
+    scalper_use_bnb = scalper_env.get("USE_BNB_FEE_DISCOUNT", "False").lower() == "true"
+    scalper_effective_fee = round(scalper_base_fee * 0.75, 4) if scalper_use_bnb else round(scalper_base_fee, 4)
 
     wallet_total_usd = float(wallet.get("total_usd", 0.0) or 0.0)
     total_allocated_usd = round(classic_cap + scalper_cap, 2)
@@ -800,6 +815,11 @@ async def get_dashboard_data(username: str = Depends(verify_session)) -> Dict[st
             "pct_of_allocated": round((scalper_cap / denom_alloc) * 100.0, 1),
             "symbols": scalper_symbols,
             "scanner_enabled": scalper_scanner_on,
+            "scanner_interval_hours": scalper_scanner_interval,
+            "scanner_top_n": scalper_scanner_top_n,
+            "scanner_window": scalper_scanner_window,
+            "fee_pct": scalper_effective_fee,
+            "use_bnb": scalper_use_bnb,
             "min_profit_usd": round(scalper_min_profit, 2),
             "active": scalper_cap > 0,
         },
