@@ -13,8 +13,6 @@ services:
       - ./data:/app/data
       - ./logs_scalper:/app/logs
     restart: always
-    depends_on:
-      - db
 
   bot-classic:
     build: .
@@ -34,8 +32,6 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
     restart: always
-    depends_on:
-      - db
 
   kronos:
     build: ./kronos_service
@@ -65,8 +61,6 @@ services:
       - ./data:/app/data
       - ./logs_grid:/app/logs
     restart: always
-    depends_on:
-      - db
 
   bot-alpaca:
     build: .
@@ -78,8 +72,6 @@ services:
       - ./data:/app/data
       - ./logs_alpaca:/app/logs
     restart: always
-    depends_on:
-      - db
 
   prometheus:
     image: prom/prometheus:latest
@@ -122,20 +114,6 @@ services:
       - loki
     restart: always
 
-  db:
-      image: postgres:15-alpine
-      container_name: vinbot-db
-      environment:
-        - POSTGRES_USER=vinbot
-        - POSTGRES_PASSWORD=vinbotpass
-        - POSTGRES_DB=vinbot_db
-      volumes:
-        - postgres_data:/var/lib/postgresql/data
-      ports:
-        - "5432:5432"
-      restart: always
-
 volumes:
   prometheus_data:
   grafana_data:
-  postgres_data:
