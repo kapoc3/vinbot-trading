@@ -13,19 +13,32 @@ class Database:
         self.connection = None
 
     async def connect(self):
-        """Task 1.2: Connect to SQLite and initialize tables."""
+        """Task 1.2: Connect to SQLite with low-latency WAL pragmas and initialize tables."""
         if self.connection is None:
             # Ensure directory exists
             DB_PATH.parent.mkdir(parents=True, exist_ok=True)
             
-            self.connection = await aiosqlite.connect(DB_PATH)
+            self.connection = await aiosqlite.connect(DB_PATH, timeout=5.0)
             self.connection.row_factory = aiosqlite.Row
+            await self._configure_pragmas()
             await self._init_tables()
-            logger.info(f"Database connected at {DB_PATH}")
+            logger.info(f"Database connected at {DB_PATH} (WAL low-latency mode)")
+
+    async def _configure_pragmas(self):
+        """Configure SQLite PRAGMAs for low-latency writes and lock-free concurrent reads."""
+        await self.connection.execute("PRAGMA journal_mode=WAL;")
+        await self.connection.execute("PRAGMA synchronous=NORMAL;")
+        await self.connection.execute("PRAGMA busy_timeout=5000;")
+        await self.connection.execute("PRAGMA temp_store=MEMORY;")
+        await self.connection.execute("PRAGMA cache_size=-16000;")
 
     async def disconnect(self):
-        """Safely close the connection."""
+        """Optimize query planner stats and safely close the connection."""
         if self.connection:
+            try:
+                await self.connection.execute("PRAGMA optimize;")
+            except Exception:
+                pass
             await self.connection.close()
             self.connection = None
             logger.info("Database disconnected")
@@ -62,6 +75,12 @@ class Database:
                 timestamp DATETIME DEFAULT CURRENT_TIMESTAMP
             )
         """)
+        await self.connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_orders_timestamp ON orders(timestamp DESC)"
+        )
+        await self.connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_orders_symbol_timestamp ON orders(symbol, timestamp DESC)"
+        )
         await self.connection.commit()
 
 # Global database instance
