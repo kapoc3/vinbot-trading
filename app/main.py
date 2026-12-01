@@ -639,14 +639,20 @@ async def background_market_scanner_task():
     """Periodic task to scan hot momentum symbols and dynamically rotate satellite bot portfolio."""
     if not settings.ENABLE_MARKET_SCANNER:
         return
-    # Wait for initial bot startup and warm-up
+    # Wait for initial bot startup and warm-up so active_trading_symbols is populated
     await asyncio.sleep(15)
+    for _ in range(45):
+        if active_trading_symbols:
+            break
+        await asyncio.sleep(1)
     interval_sec = max(300, settings.SCANNER_INTERVAL_HOURS * 3600)
     while True:
         try:
             vinbot_scanner_last_run_timestamp.set(time.time())
             locked_symbols = risk_manager.get_open_position_symbols()
-            quote_asset = "USDC" if any("USDC" in s for s in active_trading_symbols) else "USDT"
+            configured_symbols = [s.strip().upper() for s in settings.TRADING_SYMBOLS.split(",") if s.strip()]
+            ref_symbols = configured_symbols or active_trading_symbols
+            quote_asset = "USDC" if any(s.endswith("USDC") for s in ref_symbols) else "USDT"
 
             top_candidates = await market_scanner.scan_hot_markets(
                 quote_asset=quote_asset,

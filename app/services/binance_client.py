@@ -254,14 +254,11 @@ class BinanceClient:
 
     async def get_tickers(self, window_size: Optional[str] = None) -> List[Dict[str, Any]]:
         """
-        Fetch rolling ticker statistics for all symbols.
-        If window_size is provided (e.g. '1h', '4h'), queries /api/v3/ticker?windowSize=...
-        Otherwise defaults to 24hr statistics via /api/v3/ticker/24hr.
+        Fetch market-wide ticker statistics for all symbols.
+        Binance /api/v3/ticker?windowSize=... requires explicit symbol/symbols, so market-wide
+        scanning uses /api/v3/ticker/24hr which returns all Spot symbols in one call.
         """
-        if window_size and window_size not in ("24h", "24hr"):
-            data = await self.request("GET", "/api/v3/ticker", params={"windowSize": window_size}, signed=False)
-        else:
-            data = await self.request("GET", "/api/v3/ticker/24hr", signed=False)
+        data = await self.request("GET", "/api/v3/ticker/24hr", signed=False)
         if isinstance(data, list):
             return data
         return [data] if data else []
