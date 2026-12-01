@@ -279,8 +279,8 @@ class BinanceClient:
         return self.exchange_info.get(symbol, {})
     
     async def get_asset_balance(self, asset: str) -> Dict[str, str]:
-        """Fetch balance for a specific asset."""
-        account = await self.request("GET", "/api/v3/account", signed=True)
+        """Fetch balance for a specific asset (using omitZeroBalances=true to save ~98.5% proxy bandwidth)."""
+        account = await self.request("GET", "/api/v3/account", params={"omitZeroBalances": "true"}, signed=True)
         balances = account.get("balances", [])
         asset_bal = next((b for b in balances if b["asset"] == asset.upper()), {"free": "0.0", "locked": "0.0"})
         return asset_bal

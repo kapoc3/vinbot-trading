@@ -44,7 +44,7 @@ _wallet_cache = {
     "data": None,
     "timestamp": 0.0
 }
-WALLET_CACHE_DURATION_SECS = 15.0
+WALLET_CACHE_DURATION_SECS = 60.0
 
 STABLECOINS = {"USDC", "USDT", "FDUSD", "BUSD", "DAI", "TUSD"}
 
@@ -130,7 +130,9 @@ async def _fetch_wallet_portfolio() -> Dict[str, Any]:
         return default_wallet
 
     try:
-        account = await binance_client.request("GET", "/api/v3/account", signed=True)
+        account = await binance_client.request(
+            "GET", "/api/v3/account", params={"omitZeroBalances": "true"}, signed=True
+        )
         tickers = await binance_client.request("GET", "/api/v3/ticker/price", signed=False)
 
         price_map: Dict[str, float] = {}

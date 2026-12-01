@@ -402,15 +402,20 @@ async def background_report_task():
             logger.error(f"Error in background_report_task: {e}")
 
 async def background_metrics_task():
-    """Periodic task to update live balance metrics for Grafana and check 00:00 UTC daily reset."""
+    """Periodic task to update live balance metrics for Grafana (every 5m) and check 00:00 UTC daily reset."""
     from datetime import datetime, timezone
     from app.core.metrics import binance_wallet_balance
+    ticks = 0
     while True:
         try:
-            await asyncio.sleep(60) # 60 seconds
+            await asyncio.sleep(60)  # Check UTC midnight reset every 60s
             today_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d")
             if risk_manager.last_reset_date != today_utc:
                 await risk_manager.reset_daily_stats()
+            ticks += 1
+            # Poll Binance signed account only every 5 minutes (300s) and skip if 0% capital allocated
+            if ticks % 5 != 0 or settings.ALLOCATED_CAPITAL <= 0:
+                continue
             quote_asset = "USDC" if any("USDC" in s for s in settings.TRADING_SYMBOLS.split(",")) else "USDT"
             bal_info = await binance_client.get_asset_balance(quote_asset)
             current_bal = float(bal_info.get("free", 0.0))
