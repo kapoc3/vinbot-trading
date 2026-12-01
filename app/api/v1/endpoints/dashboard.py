@@ -737,8 +737,79 @@ async def get_dashboard_data(username: str = Depends(verify_session)) -> Dict[st
             "recent_roi_pct": rec_roi,
         }
 
+    def _read_env_file(path: str) -> Dict[str, str]:
+        vals: Dict[str, str] = {}
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if not line or line.startswith("#") or "=" not in line:
+                        continue
+                    k, v = line.split("=", 1)
+                    vals[k.strip()] = v.strip().strip('"').strip("'")
+        except Exception:
+            pass
+        return vals
+
+    scalper_env = _read_env_file("/app/.env.scalper") or _read_env_file(".env.scalper")
     classic_cap = float(getattr(settings, "ALLOCATED_CAPITAL", 120.0))
-    scalper_cap = 30.0
+    classic_order_usd = float(getattr(settings, "FIXED_ORDER_VALUE_USDT", 35.0))
+    classic_symbols = [s.strip().upper() for s in getattr(settings, "TRADING_SYMBOLS", "BTCUSDC,ETHUSDC,SOLUSDC").split(",") if s.strip()]
+    classic_goal_usd = float(getattr(settings, "WALLET_GOAL_USD", 175.0))
+
+    try:
+        scalper_cap = float(scalper_env.get("ALLOCATED_CAPITAL", 30.0))
+    except (ValueError, TypeError):
+        scalper_cap = 30.0
+    try:
+        scalper_order_usd = float(scalper_env.get("FIXED_ORDER_VALUE_USDT", 14.0))
+    except (ValueError, TypeError):
+        scalper_order_usd = 14.0
+    scalper_symbols = [s.strip().upper() for s in scalper_env.get("TRADING_SYMBOLS", "XRPUSDC,LINKUSDC").split(",") if s.strip()]
+    scalper_scanner_on = scalper_env.get("ENABLE_MARKET_SCANNER", "True").lower() == "true"
+    try:
+        scalper_min_profit = float(scalper_env.get("MIN_PROFIT_USD", 0.05))
+    except (ValueError, TypeError):
+        scalper_min_profit = 0.05
+
+    wallet_total_usd = float(wallet.get("total_usd", 0.0) or 0.0)
+    total_allocated_usd = round(classic_cap + scalper_cap, 2)
+    reserve_usd = round(max(0.0, wallet_total_usd - total_allocated_usd), 2)
+    denom_total = max(wallet_total_usd, total_allocated_usd, 1.0)
+    denom_alloc = max(total_allocated_usd, 1.0)
+
+    capital_distribution = {
+        "total_portfolio_usd": round(wallet_total_usd, 2),
+        "total_allocated_usd": total_allocated_usd,
+        "unallocated_reserve_usd": reserve_usd,
+        "classic": {
+            "label": "VinBot Clásico (Core)",
+            "allocated_usd": round(classic_cap, 2),
+            "order_size_usd": round(classic_order_usd, 2),
+            "pct_of_portfolio": round((classic_cap / denom_total) * 100.0, 1),
+            "pct_of_allocated": round((classic_cap / denom_alloc) * 100.0, 1),
+            "symbols": classic_symbols,
+            "goal_usd": round(classic_goal_usd, 2),
+            "active": classic_cap > 0,
+        },
+        "scalper": {
+            "label": "VinBot Scalper (Satellite)",
+            "allocated_usd": round(scalper_cap, 2),
+            "order_size_usd": round(scalper_order_usd, 2),
+            "pct_of_portfolio": round((scalper_cap / denom_total) * 100.0, 1),
+            "pct_of_allocated": round((scalper_cap / denom_alloc) * 100.0, 1),
+            "symbols": scalper_symbols,
+            "scanner_enabled": scalper_scanner_on,
+            "min_profit_usd": round(scalper_min_profit, 2),
+            "active": scalper_cap > 0,
+        },
+        "reserve": {
+            "label": "Colchón / Reserva Libre",
+            "allocated_usd": reserve_usd,
+            "pct_of_portfolio": round((reserve_usd / denom_total) * 100.0, 1),
+        },
+    }
+
     classic_stats = _summarize_bot_cycles("classic", "VinBot Clásico (Core)", classic_cap)
     scalper_stats = _summarize_bot_cycles("scalper", "VinBot Scalper (Satellite)", scalper_cap)
 
@@ -809,7 +880,11 @@ async def get_dashboard_data(username: str = Depends(verify_session)) -> Dict[st
         "allowed_to_trade": allowed_to_trade,
         "strategy_mode": settings.TRADING_STRATEGY,
         "project_name": settings.PROJECT_NAME,
-        "bot_profile": "SATELLITE (Hot 30%)" if settings.ENABLE_MARKET_SCANNER else "CORE (Majors 70%)",
+        "bot_profile": (
+            f"SATELLITE ({capital_distribution['scalper']['pct_of_allocated']:.0f}%)"
+            if settings.ENABLE_MARKET_SCANNER
+            else f"CORE ({capital_distribution['classic']['pct_of_allocated']:.0f}%)"
+        ),
         "scanner_enabled": settings.ENABLE_MARKET_SCANNER,
         "symbol_regimes": symbol_regimes,
         "symbol_strategies": symbol_strategies,
@@ -818,6 +893,7 @@ async def get_dashboard_data(username: str = Depends(verify_session)) -> Dict[st
         "recent_trades": recent_trades,
         "closed_cycles": closed_cycles,
         "bot_comparison": bot_comparison,
+        "capital_distribution": capital_distribution,
         "ml_insights": ml_insights,
         "wallet": wallet,
         "broker": getattr(settings, "BROKER_BACKEND", "binance").lower(),

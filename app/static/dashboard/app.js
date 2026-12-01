@@ -111,16 +111,31 @@ function updateUI(data) {
     }
 
     // Update System Tab Information
+    const dist = data.capital_distribution || null;
     const sysProfilePill = document.getElementById('system-profile-pill');
     if (sysProfilePill && data.bot_profile) sysProfilePill.textContent = data.bot_profile;
     const sysProfileDesc = document.getElementById('system-profile-desc');
     if (sysProfileDesc) {
-        sysProfileDesc.textContent = data.scanner_enabled 
-            ? 'Modo Satélite Hot Momentum (30% Capital) con rotación continua en líderes de Binance.' 
-            : 'Modo Core (70% Capital) en activos consolidados de bajo riesgo (BTC, ETH, SOL, BNB).';
+        if (dist) {
+            sysProfileDesc.textContent = data.scanner_enabled
+                ? `Modo Satélite (${dist.scalper.pct_of_allocated}% del capital asignado) con rotación en altcoins líquidas.`
+                : `Modo Core (${dist.classic.pct_of_allocated}% del capital asignado) en activos consolidados (${(dist.classic.symbols || []).join(', ')}).`;
+        } else {
+            sysProfileDesc.textContent = data.scanner_enabled 
+                ? 'Modo Satélite Hot Momentum con rotación continua en líderes de Binance.' 
+                : 'Modo Core en activos consolidados de bajo riesgo (BTC, ETH, SOL).';
+        }
     }
     const sysCapVal = document.getElementById('system-capital-val');
-    if (sysCapVal) sysCapVal.textContent = data.scanner_enabled ? '$30.00 USD' : '$70.00 USD';
+    if (sysCapVal) {
+        if (dist) {
+            const cap = data.scanner_enabled ? dist.scalper.allocated_usd : dist.classic.allocated_usd;
+            sysCapVal.textContent = `$${parseFloat(cap || 0).toFixed(2)} USD`;
+        } else {
+            sysCapVal.textContent = data.scanner_enabled ? '$30.00 USD' : '$120.00 USD';
+        }
+    }
+    renderCapitalDistribution(dist);
     const sysScanStatus = document.getElementById('system-scanner-status');
     if (sysScanStatus) {
         sysScanStatus.textContent = data.scanner_enabled ? '🟢 ACTIVO (Cada 2 horas en 1h window)' : '⚪ Inactivo (Modo Core Fijo)';
@@ -548,31 +563,78 @@ function getBotBadgeHtml(botName) {
     return '<span style="font-size: 0.66rem; padding: 2px 6px; border-radius: 5px; background: rgba(59, 130, 246, 0.22); color: #60a5fa; border: 1px solid rgba(59, 130, 246, 0.4); font-weight: 700;">🔵 CLÁSICO</span>';
 }
 
-function renderBotComparison(comp) {
-    const cardsEl = document.getElementById('bot-comparison-cards');
-    const verdictEl = document.getElementById('bot-comparison-verdict');
-    if (!cardsEl || !comp) return;
+function renderCapitalDistribution(dist) {
+    const cardsGrid = document.getElementById('dist-cards-grid');
+    if (!cardsGrid || !dist) return;
 
-    if (verdictEl) {
-        verdictEl.textContent = comp.winner_reason || 'Comparativa en vivo';
-        if (comp.winner === 'classic') {
-            verdictEl.style.background = 'rgba(59, 130, 246, 0.22)';
-            verdictEl.style.color = '#60a5fa';
-        } else if (comp.winner === 'scalper') {
-            verdictEl.style.background = 'rgba(168, 85, 247, 0.22)';
-            verdictEl.style.color = '#c084fc';
-        } else {
-            verdictEl.style.background = 'rgba(148, 163, 184, 0.18)';
-            verdictEl.style.color = '#cbd5e1';
-        }
-    }
+    const totalEl = document.getElementById('dist-total-portfolio');
+    const allocEl = document.getElementById('dist-total-allocated');
+    const resEl = document.getElementById('dist-total-reserve');
+    if (totalEl) totalEl.textContent = `$${parseFloat(dist.total_portfolio_usd || 0).toFixed(2)}`;
+    if (allocEl) allocEl.textContent = `$${parseFloat(dist.total_allocated_usd || 0).toFixed(2)}`;
+    if (resEl) resEl.textContent = `$${parseFloat(dist.unallocated_reserve_usd || 0).toFixed(2)}`;
+
+    const c = dist.classic || {};
+    const s = dist.scalper || {};
+    const r = dist.reserve || {};
+
+    const barC = document.getElementById('dist-bar-classic');
+    const barS = document.getElementById('dist-bar-scalper');
+    const barR = document.getElementById('dist-bar-reserve');
+    if (barC) barC.style.width = `${Math.max(0, parseFloat(c.pct_of_portfolio || 0))}%`;
+    if (barS) barS.style.width = `${Math.max(0, parseFloat(s.pct_of_portfolio || 0))}%`;
+    if (barR) barR.style.width = `${Math.max(0, parseFloat(r.pct_of_portfolio || 0))}%`;
+
+    cardsGrid.innerHTML = `
+        <div style="padding: 0.9rem 1rem; border-radius: 10px; background: rgba(59, 130, 246, 0.08); border: 1px solid rgba(59, 130, 246, 0.35);">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.45rem;">
+                <strong style="color: #60a5fa; font-size: 0.92rem;">🔵 ${c.label || 'VinBot Clásico'}</strong>
+                <span style="font-size: 0.72rem; padding: 2px 8px; border-radius: 999px; background: rgba(59, 130, 246, 0.22); color: #93c5fd; font-weight: 700;">${parseFloat(c.pct_of_portfolio || 0).toFixed(1)}% del total</span>
+            </div>
+            <div style="font-size: 1.35rem; font-weight: 800; color: #ffffff; margin-bottom: 0.35rem;">$${parseFloat(c.allocated_usd || 0).toFixed(2)} <span style="font-size: 0.75rem; color: var(--text-secondary); font-weight: 500;">(${parseFloat(c.pct_of_allocated || 0).toFixed(0)}% asignado)</span></div>
+            <div style="font-size: 0.76rem; color: var(--text-secondary); line-height: 1.5;">
+                Orden base: <strong style="color: #e2e8f0;">$${parseFloat(c.order_size_usd || 0).toFixed(0)}</strong> • Meta: <strong style="color: #34d399;">$${parseFloat(c.goal_usd || 0).toFixed(0)}</strong><br/>
+                Pares: <strong style="color: #cbd5e1;">${(c.symbols || []).join(', ') || 'BTCUSDC, ETHUSDC, SOLUSDC'}</strong>
+            </div>
+        </div>
+        <div style="padding: 0.9rem 1rem; border-radius: 10px; background: rgba(168, 85, 247, 0.08); border: 1px solid rgba(168, 85, 247, 0.35);">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.45rem;">
+                <strong style="color: #c084fc; font-size: 0.92rem;">🟣 ${s.label || 'VinBot Scalper'}</strong>
+                <span style="font-size: 0.72rem; padding: 2px 8px; border-radius: 999px; background: rgba(168, 85, 247, 0.22); color: #d8b4fe; font-weight: 700;">${parseFloat(s.pct_of_portfolio || 0).toFixed(1)}% del total</span>
+            </div>
+            <div style="font-size: 1.35rem; font-weight: 800; color: #ffffff; margin-bottom: 0.35rem;">$${parseFloat(s.allocated_usd || 0).toFixed(2)} <span style="font-size: 0.75rem; color: var(--text-secondary); font-weight: 500;">(${parseFloat(s.pct_of_allocated || 0).toFixed(0)}% asignado)</span></div>
+            <div style="font-size: 0.76rem; color: var(--text-secondary); line-height: 1.5;">
+                Orden base: <strong style="color: #e2e8f0;">$${parseFloat(s.order_size_usd || 0).toFixed(0)}</strong> • Piso neto: <strong style="color: #34d399;">+$${parseFloat(s.min_profit_usd || 0).toFixed(2)}</strong><br/>
+                Pares: <strong style="color: #cbd5e1;">${(s.symbols || []).join(', ') || 'XRPUSDC, LINKUSDC'}${s.scanner_enabled ? ' + Hot Scanner' : ''}</strong>
+            </div>
+        </div>
+        <div style="padding: 0.9rem 1rem; border-radius: 10px; background: rgba(245, 158, 11, 0.08); border: 1px solid rgba(245, 158, 11, 0.32);">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.45rem;">
+                <strong style="color: #fbbf24; font-size: 0.92rem;">🟡 ${r.label || 'Colchón / Reserva Libre'}</strong>
+                <span style="font-size: 0.72rem; padding: 2px 8px; border-radius: 999px; background: rgba(245, 158, 11, 0.2); color: #fde68a; font-weight: 700;">${parseFloat(r.pct_of_portfolio || 0).toFixed(1)}% del total</span>
+            </div>
+            <div style="font-size: 1.35rem; font-weight: 800; color: #ffffff; margin-bottom: 0.35rem;">$${parseFloat(r.allocated_usd || 0).toFixed(2)} <span style="font-size: 0.75rem; color: var(--text-secondary); font-weight: 500;">sin asignar</span></div>
+            <div style="font-size: 0.76rem; color: var(--text-secondary); line-height: 1.5;">
+                Margen disponible en Binance para <strong style="color: #e2e8f0;">OBI Boost (1.25x)</strong>, comisiones y liquidez de respaldo.
+            </div>
+        </div>
+    `;
+}
+
+function renderBotComparison(comp) {
+    if (!comp) return;
+
+    const targets = [
+        { cardsEl: document.getElementById('bot-comparison-cards'), verdictEl: document.getElementById('bot-comparison-verdict') },
+        { cardsEl: document.getElementById('overview-bot-cards'), verdictEl: document.getElementById('overview-bot-verdict') },
+    ];
 
     const bots = [
         { key: 'classic', data: comp.classic, icon: '🔵', accent: 'rgba(59, 130, 246, 0.45)', titleColor: '#60a5fa' },
         { key: 'scalper', data: comp.scalper, icon: '🟣', accent: 'rgba(168, 85, 247, 0.45)', titleColor: '#c084fc' }
     ];
 
-    cardsEl.innerHTML = bots.map(b => {
+    const cardsHtml = bots.map(b => {
         const d = b.data || {};
         const isWinner = comp.winner === b.key;
         const recPnl = parseFloat(d.recent_net_pnl || 0);
@@ -581,7 +643,7 @@ function renderBotComparison(comp) {
         const recColor = recPnl >= 0 ? 'var(--accent-green)' : 'var(--accent-red)';
         const totColor = totPnl >= 0 ? 'var(--accent-green)' : 'var(--accent-red)';
         const winnerBadge = isWinner
-            ? '<span style="font-size: 0.68rem; padding: 2px 8px; border-radius: 999px; background: rgba(16, 185, 129, 0.22); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.45); font-weight: 800;">🏆 MÁS RENTABLE</span>'
+            ? '<span style="font-size: 0.68rem; padding: 2px 8px; border-radius: 999px; background: rgba(16, 185, 129, 0.22); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.45); font-weight: 800;">🏆 MÁS EFECTIVO</span>'
             : '';
 
         return `
@@ -615,6 +677,25 @@ function renderBotComparison(comp) {
             </div>
         `;
     }).join('');
+
+    targets.forEach(({ cardsEl, verdictEl }) => {
+        if (verdictEl) {
+            verdictEl.textContent = comp.winner_reason || 'Comparativa en vivo';
+            if (comp.winner === 'classic') {
+                verdictEl.style.background = 'rgba(59, 130, 246, 0.22)';
+                verdictEl.style.color = '#60a5fa';
+            } else if (comp.winner === 'scalper') {
+                verdictEl.style.background = 'rgba(168, 85, 247, 0.22)';
+                verdictEl.style.color = '#c084fc';
+            } else {
+                verdictEl.style.background = 'rgba(148, 163, 184, 0.18)';
+                verdictEl.style.color = '#cbd5e1';
+            }
+        }
+        if (cardsEl) {
+            cardsEl.innerHTML = cardsHtml;
+        }
+    });
 }
 
 document.querySelectorAll('.bot-filter-btn').forEach(btn => {
