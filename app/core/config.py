@@ -124,6 +124,7 @@ class Settings(BaseSettings):
     ML_CONFIDENCE_THRESHOLD: float = 0.5
     ML_TRAIN_THRESHOLD_PCT: float = 2.0  # % movement to label as BUY/SELL
     ML_TRAIN_HORIZON: int = 10  # candles forward to check
+    ML_TIMEFRAME: str = "5m"  # Timeframe for ML training & inference (5m x 1000 = ~3.5 days multi-regime history)
 
     # Smart Split-Routing & Static IP Proxy Failover (Webshare / Static Proxies)
     # Comma-separated list of static proxy URLs (e.g. Frankfurt, Madrid, Warsaw)

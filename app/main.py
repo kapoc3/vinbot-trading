@@ -194,7 +194,9 @@ async def dummy_strategy_callback(data: Dict[str, Any]):
                 try:
                     from app.services.ml.feature_engineering import extract_features
                     from app.services.ml.predictor import ml_predictor
-                    live_feats = extract_features(symbol_data)
+                    from app.services.multi_timeframe import multi_tf_manager
+                    ml_data = multi_tf_manager.get_ml_symbol_data(symbol)
+                    live_feats = extract_features(ml_data)
                     if live_feats:
                         ml_predictor.record_and_verify_candle(
                             symbol=symbol,
@@ -419,7 +421,7 @@ async def background_metrics_task():
                 await notification_service.notify_critical_error("API Key / IP Bloqueada en Binance", "ACCOUNT", str(e))
 
 async def auto_train_symbol_model(symbol: str):
-    """Fetch 1000 historical 1m klines and train/refresh the local Triple-Barrier ML ensemble in a worker thread."""
+    """Fetch 1000 historical ML_TIMEFRAME (default 5m = ~3.5 days) klines and train/refresh the local Triple-Barrier ML ensemble."""
     if not (settings.ML_ENABLED and settings.ML_AUTO_TRAIN_ENABLED):
         return
     try:
@@ -427,7 +429,8 @@ async def auto_train_symbol_model(symbol: str):
         from app.services.ml.trainer import train_model
         from app.services.ml.predictor import ml_predictor
 
-        raw_klines = await market_service.get_historical_klines(symbol, "1m", limit=1000)
+        ml_tf = getattr(settings, "ML_TIMEFRAME", "5m")
+        raw_klines = await market_service.get_historical_klines(symbol, ml_tf, limit=1000)
         if not raw_klines or len(raw_klines) < 150:
             return
 
@@ -436,10 +439,20 @@ async def auto_train_symbol_model(symbol: str):
             for k in raw_klines
         ]
 
-        horizon = max(15, settings.ML_TRAIN_HORIZON * 3)
-        # Short-term realistic 1m Triple-Barrier thresholds calibrated for fees + slippage
-        tp_barrier_pct = min(settings.TAKE_PROFIT_PCT, 0.75)
-        sl_barrier_pct = min(settings.STOP_LOSS_PCT, 0.55)
+        if ml_tf == "5m":
+            # 18 x 5m = 90 minutes forward horizon; realistic Spot barriers covering round-trip fees
+            horizon = 18
+            tp_barrier_pct = min(settings.TAKE_PROFIT_PCT, 0.85)
+            sl_barrier_pct = min(settings.STOP_LOSS_PCT, 0.70)
+        elif ml_tf == "15m":
+            horizon = 12
+            tp_barrier_pct = min(settings.TAKE_PROFIT_PCT, 1.10)
+            sl_barrier_pct = min(settings.STOP_LOSS_PCT, 0.90)
+        else:
+            horizon = max(15, settings.ML_TRAIN_HORIZON * 3)
+            tp_barrier_pct = min(settings.TAKE_PROFIT_PCT, 0.75)
+            sl_barrier_pct = min(settings.STOP_LOSS_PCT, 0.55)
+
         def _prepare_and_train():
             X_samples = []
             y_labels = []
@@ -455,7 +468,7 @@ async def auto_train_symbol_model(symbol: str):
                     entry_price=current_close,
                     tp_pct=tp_barrier_pct,
                     sl_pct=sl_barrier_pct,
-                    fee_pct=0.12,
+                    fee_pct=0.15,
                 )
                 X_samples.append(feats)
                 y_labels.append(lbl)
@@ -469,7 +482,7 @@ async def auto_train_symbol_model(symbol: str):
             ml_predictor.models.pop(symbol, None)
             logger.info(
                 f"ML AUTO-TRAIN | Triple-Barrier Ensemble refreshed for {symbol} "
-                f"({n_samples} 1m samples, horizon={horizon}m)"
+                f"({n_samples} {ml_tf} samples, horizon={horizon} bars, TP={tp_barrier_pct}%/SL={sl_barrier_pct}%)"
             )
     except Exception as e:
         logger.warning(f"ML AUTO-TRAIN | Could not train local model for {symbol}: {e}")
@@ -531,9 +544,10 @@ async def warm_up_symbol(symbol: str):
     if settings.MULTI_TF_ENABLED:
         try:
             from app.services.multi_timeframe import multi_tf_manager
-            for higher_tf in ("15m", "1h"):
-                if higher_tf in multi_tf_manager.timeframes:
-                    htf_klines = await market_service.get_historical_klines(symbol, higher_tf, limit=60)
+            # Warm up 5m buffer (100 candles) for zero-skew ML inference, plus 15m and 1h
+            for higher_tf, lim in (("5m", 100), ("15m", 60), ("1h", 60)):
+                if higher_tf in multi_tf_manager.symbol_data.get(symbol, {}):
+                    htf_klines = await market_service.get_historical_klines(symbol, higher_tf, limit=lim)
                     for hk in htf_klines:
                         multi_tf_manager.add_kline(
                             symbol, higher_tf, {"c": hk[4], "h": hk[2], "l": hk[3], "v": hk[5]}
@@ -548,33 +562,36 @@ async def warm_up_symbol(symbol: str):
 
     logger.info(f"Warm-up complete for {symbol}. RSI: {symbol_data.get_rsi()}")
     await auto_train_symbol_model(symbol)
-    if settings.ML_ENABLED and len(symbol_data.closes) >= 50:
+    if settings.ML_ENABLED:
         try:
             from app.services.ml.feature_engineering import extract_features
             from app.services.ml.predictor import ml_predictor
+            from app.services.multi_timeframe import multi_tf_manager
             from app.core.metrics import trading_orderbook_imbalance
-            obi_init = await binance_client.get_order_book_imbalance(symbol, limit=20)
-            trading_orderbook_imbalance.labels(symbol=symbol).set(obi_init)
-            closes_list = list(symbol_data.closes)
-            highs_list = list(symbol_data.highs)
-            lows_list = list(symbol_data.lows)
-            vols_list = list(symbol_data.volumes)
-            start_idx = max(50, len(closes_list) - 22)
-            for idx in range(start_idx, len(closes_list) + 1):
-                window_klines = [
-                    {"c": closes_list[j], "h": highs_list[j], "l": lows_list[j], "v": vols_list[j]}
-                    for j in range(idx - 50, idx)
-                ]
-                w_feats = extract_features(window_klines)
-                if w_feats:
-                    ml_predictor.record_and_verify_candle(
-                        symbol=symbol,
-                        close_price=closes_list[idx - 1],
-                        high_price=highs_list[idx - 1],
-                        low_price=lows_list[idx - 1],
-                        features=w_feats,
-                        obi=obi_init,
-                    )
+            ml_seed_data = multi_tf_manager.get_ml_symbol_data(symbol)
+            if ml_seed_data and len(ml_seed_data.closes) >= 50:
+                obi_init = await binance_client.get_order_book_imbalance(symbol, limit=20)
+                trading_orderbook_imbalance.labels(symbol=symbol).set(obi_init)
+                closes_list = list(ml_seed_data.closes)
+                highs_list = list(ml_seed_data.highs)
+                lows_list = list(ml_seed_data.lows)
+                vols_list = list(ml_seed_data.volumes)
+                start_idx = max(50, len(closes_list) - 22)
+                for idx in range(start_idx, len(closes_list) + 1):
+                    window_klines = [
+                        {"c": closes_list[j], "h": highs_list[j], "l": lows_list[j], "v": vols_list[j]}
+                        for j in range(idx - 50, idx)
+                    ]
+                    w_feats = extract_features(window_klines)
+                    if w_feats:
+                        ml_predictor.record_and_verify_candle(
+                            symbol=symbol,
+                            close_price=closes_list[idx - 1],
+                            high_price=highs_list[idx - 1],
+                            low_price=lows_list[idx - 1],
+                            features=w_feats,
+                            obi=obi_init,
+                        )
         except Exception as e:
             logger.debug(f"Initial ML telemetry error for {symbol}: {e}")
 

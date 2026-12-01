@@ -72,6 +72,8 @@ class MultiTimeframeManager:
             for tf in self.timeframes:
                 # Crear nueva instancia de SymbolData para cada timeframe
                 self.symbol_data[symbol][tf] = SymbolData(self.max_candles)
+            if "5m" not in self.symbol_data[symbol]:
+                self.symbol_data[symbol]["5m"] = SymbolData(self.max_candles)
             self.monitored_symbols.add(symbol)
             logger.info(f"Registered {symbol} for multi-TF analysis on timeframes: {self.timeframes}")
 
@@ -83,13 +85,13 @@ class MultiTimeframeManager:
             logger.info(f"Unregistered {symbol} from multi-TF analysis")
 
     def add_kline(self, symbol: str, timeframe: str, kline: Dict[str, Any]):
-        """Añadir un kline a un timeframe específico (con agregación automática de 1m a 15m/1h)."""
+        """Añadir un kline a un timeframe específico (con agregación automática de 1m a 5m/15m/1h)."""
         if symbol not in self.symbol_data or timeframe not in self.symbol_data[symbol]:
             return
 
         self.symbol_data[symbol][timeframe].add_kline(kline)
 
-        # Automatically roll up 1m closed candles into 15m and 1h buffers
+        # Automatically roll up 1m closed candles into 5m, 15m and 1h buffers
         if timeframe == "1m":
             c = float(kline.get("c", 0))
             h = float(kline.get("h", c))
@@ -102,6 +104,14 @@ class MultiTimeframeManager:
             count = self._1m_counters.get(symbol, 0) + 1
             self._1m_counters[symbol] = count
 
+            if count % 5 == 0 and "5m" in self.symbol_data[symbol] and len(buf) >= 5:
+                w5 = buf[-5:]
+                self.symbol_data[symbol]["5m"].add_kline({
+                    "c": w5[-1]["c"],
+                    "h": max(x["h"] for x in w5),
+                    "l": min(x["l"] for x in w5),
+                    "v": sum(x["v"] for x in w5),
+                })
             if count % 15 == 0 and "15m" in self.symbol_data[symbol] and len(buf) >= 15:
                 w15 = buf[-15:]
                 self.symbol_data[symbol]["15m"].add_kline({
@@ -122,6 +132,15 @@ class MultiTimeframeManager:
     def get_symbol_data(self, symbol: str, timeframe: str) -> Optional[SymbolData]:
         """Obtener datos de un símbolo en un timeframe específico."""
         return self.symbol_data.get(symbol, {}).get(timeframe)
+
+    def get_ml_symbol_data(self, symbol: str) -> SymbolData:
+        """Return SymbolData matching settings.ML_TIMEFRAME (e.g. 5m) for zero train/serve skew, with 1m fallback."""
+        ml_tf = getattr(settings, "ML_TIMEFRAME", "5m")
+        if ml_tf != "1m":
+            tf_data = self.get_symbol_data(symbol, ml_tf)
+            if tf_data and tf_data.closes and len(tf_data.closes) >= 50:
+                return tf_data
+        return get_symbol_data(symbol)
 
     # ==================== Indicator Aggregation ====================
 

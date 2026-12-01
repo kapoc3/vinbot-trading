@@ -195,10 +195,12 @@ class DynamicStrategyProxy:
             try:
                 from app.services.ml.predictor import ml_predictor, get_prediction_with_confidence
                 from app.services.ml.feature_engineering import extract_features
+                from app.services.multi_timeframe import multi_tf_manager
 
                 symbol_data = get_symbol_data(symbol)
-                if symbol_data and symbol_data.closes and len(symbol_data.closes) >= 50:
-                    features = extract_features(symbol_data)
+                ml_data = multi_tf_manager.get_ml_symbol_data(symbol)
+                if symbol_data and symbol_data.closes and ml_data and ml_data.closes and len(ml_data.closes) >= 50:
+                    features = extract_features(ml_data)
                     if features:
                         ml_res = get_prediction_with_confidence(symbol, features)
                         if ml_res and isinstance(features, dict) and "_ml_buy_prob" in features:
@@ -345,11 +347,12 @@ class DynamicStrategyProxy:
                 from app.services.ml.ensemble import ensemble_predict
                 from app.services.ml.predictor import get_prediction_with_confidence
                 from app.services.ml.feature_engineering import extract_features
+                from app.services.multi_timeframe import multi_tf_manager
 
-                # Get features using full OHLCV SymbolData (no close duplication or fake volume)
-                symbol_data = get_symbol_data(symbol)
-                if symbol_data and symbol_data.closes and len(symbol_data.closes) >= 50:
-                    features = extract_features(symbol_data)
+                # Get features using ML_TIMEFRAME OHLCV SymbolData (5m when available, 1m fallback)
+                ml_data = multi_tf_manager.get_ml_symbol_data(symbol)
+                if ml_data and ml_data.closes and len(ml_data.closes) >= 50:
+                    features = extract_features(ml_data)
                     if features:
                         ml_result = get_prediction_with_confidence(symbol, features)
                         if ml_result:
