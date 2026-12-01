@@ -1,5 +1,6 @@
 import asyncio
 import logging
+from logging.handlers import RotatingFileHandler
 import os
 import time
 from typing import Dict, Any, List
@@ -27,16 +28,24 @@ from app.services.market_scanner import market_scanner
 
 settings = get_settings()
 
-# Setup logging to both console and file
+# Setup logging to both console and rotating file (max 10MB x 3 backups = ~30MB cap per bot)
 os.makedirs("logs", exist_ok=True)
 logging.basicConfig(
     level=settings.LOG_LEVEL,
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
     handlers=[
         logging.StreamHandler(),
-        logging.FileHandler("logs/bot.log")
+        RotatingFileHandler(
+            "logs/bot.log",
+            maxBytes=10 * 1024 * 1024,
+            backupCount=3,
+            encoding="utf-8",
+        ),
     ]
 )
+# Silence noisy per-request HTTP INFO logs while preserving all warnings/errors
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
 logger = logging.getLogger(__name__)
 
 
