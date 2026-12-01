@@ -56,6 +56,7 @@ class Settings(BaseSettings):
     ENABLE_DYNAMIC_SIZING: bool = True
     FIXED_ORDER_VALUE_USDT: float = 10.0
     ALLOCATED_CAPITAL: float = 1000.0
+    WALLET_GOAL_USD: float = 100.0
     RISK_PER_TRADE_PCT: float = 1.0
     
     # Technical Indicators

@@ -231,7 +231,7 @@ async def _fetch_wallet_portfolio() -> Dict[str, Any]:
         for a in assets_list:
             a["allocation_pct"] = round((a["usd_value"] / total_usd) * 100.0, 1) if total_usd > 0 else 0.0
 
-        goal_usd = 100.0
+        goal_usd = float(getattr(settings, "WALLET_GOAL_USD", 100.0))
         wallet_snapshot = {
             "total_usd": total_usd,
             "free_stable_usd": free_stable_usd,
