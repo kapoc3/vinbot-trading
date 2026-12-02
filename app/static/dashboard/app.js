@@ -283,10 +283,11 @@ function updateUI(data) {
     // 6. Render Local AI & Microstructure Analytics
     renderMLInsights(data.ml_insights || {});
 
-    // 7. Render Bot Comparison (Classic vs Scalper), Closed Buy-Sell Cycles & Market Recent Operations
+    // 7. Render Bot Comparison (Classic vs Scalper), Closed Buy-Sell Cycles, Market Recent Operations & Chart Symbol Selector
     renderBotComparison(data.bot_comparison || null);
     renderClosedCycles(data.closed_cycles || []);
     renderMarketRecentOps(data.closed_cycles || [], data.recent_trades || [], data.active_positions || {});
+    renderChartBotSymbolSelector(data.capital_distribution || null);
 }
 
 function renderWalletPortfolio(wallet) {
@@ -1167,12 +1168,151 @@ let currentChartType = 'area'; // 'area' or 'candlestick'
 let selectedChartTrade = null; // { symbol, bot, entryPrice, exitPrice, slPrice, entryTime, exitTime, pnlUsd, pnlPct, label }
 
 // DOM elements for Chart
+const chartBotSymbolSelect = document.getElementById('chart-bot-symbol-select');
 const chartSymbolSearch = document.getElementById('chart-symbol-search');
 const chartIntervalSelect = document.getElementById('chart-interval-select');
 const btnChartArea = document.getElementById('btn-chart-area');
 const btnChartCandle = document.getElementById('btn-chart-candle');
 const chartLoadingOverlay = document.getElementById('chart-loading-overlay');
 const btnClearChartMarker = document.getElementById('btn-clear-chart-marker');
+
+let monitoredSymbolsByBot = {
+    classic: ['BTCUSDC', 'ETHUSDC', 'SOLUSDC', 'SUIUSDC'],
+    scalper: ['XRPUSDC', 'LINKUSDC', 'DOGEUSDC']
+};
+
+function getSymbolMonitoringBot(symbol) {
+    const clean = String(symbol || '').trim().toUpperCase();
+    if ((monitoredSymbolsByBot.classic || []).includes(clean)) return 'classic';
+    if ((monitoredSymbolsByBot.scalper || []).includes(clean)) return 'scalper';
+    return null;
+}
+
+function updateChartActiveSymbolUI() {
+    const badgeEl = document.getElementById('chart-active-symbol-badge');
+    const clean = String(currentChartSymbol || 'BTCUSDC').toUpperCase();
+    const bot = getSymbolMonitoringBot(clean);
+
+    if (badgeEl) {
+        if (bot === 'classic') {
+            badgeEl.textContent = `${clean} • 🔵 Monitoreada por Clásico`;
+            badgeEl.style.background = 'rgba(59, 130, 246, 0.22)';
+            badgeEl.style.color = '#93c5fd';
+            badgeEl.style.border = '1px solid rgba(59, 130, 246, 0.45)';
+        } else if (bot === 'scalper') {
+            badgeEl.textContent = `${clean} • 🟣 Monitoreada por Scalper`;
+            badgeEl.style.background = 'rgba(168, 85, 247, 0.22)';
+            badgeEl.style.color = '#d8b4fe';
+            badgeEl.style.border = '1px solid rgba(168, 85, 247, 0.45)';
+        } else {
+            badgeEl.textContent = `${clean} • ⚪ Consulta libre (No monitoreada)`;
+            badgeEl.style.background = 'rgba(148, 163, 184, 0.16)';
+            badgeEl.style.color = '#cbd5e1';
+            badgeEl.style.border = '1px solid rgba(148, 163, 184, 0.32)';
+        }
+    }
+
+    if (chartBotSymbolSelect) {
+        const hasOpt = Array.from(chartBotSymbolSelect.options).some(o => o.value === clean);
+        if (hasOpt) chartBotSymbolSelect.value = clean;
+    }
+
+    const barEl = document.getElementById('chart-bot-symbols-bar');
+    if (barEl) {
+        barEl.querySelectorAll('.chart-bot-chip').forEach(chip => {
+            const isSel = chip.dataset.symbol === clean;
+            const isScalper = chip.dataset.bot === 'scalper';
+            chip.style.boxShadow = isSel ? `0 0 0 2px ${isScalper ? '#c084fc' : '#60a5fa'}` : 'none';
+            chip.style.opacity = isSel ? '1' : '0.82';
+            chip.style.transform = isSel ? 'translateY(-1px)' : 'none';
+        });
+    }
+}
+
+function selectChartBotSymbol(sym) {
+    const clean = String(sym || '').trim().toUpperCase();
+    if (!clean) return;
+    if (selectedChartTrade && selectedChartTrade.symbol !== clean) {
+        selectedChartTrade = null;
+    }
+    currentChartSymbol = clean;
+    if (chartSymbolSearch) chartSymbolSearch.value = '';
+    updateChartActiveSymbolUI();
+    renderChartTradeBanner();
+    renderMarketRecentOps();
+    fetchHistoricalData(currentChartSymbol, currentChartInterval);
+}
+
+function renderChartBotSymbolSelector(dist) {
+    if (dist) {
+        const cSyms = (dist.classic && Array.isArray(dist.classic.symbols) && dist.classic.symbols.length > 0)
+            ? dist.classic.symbols.map(s => String(s).toUpperCase())
+            : monitoredSymbolsByBot.classic;
+        const sSyms = (dist.scalper && Array.isArray(dist.scalper.symbols) && dist.scalper.symbols.length > 0)
+            ? dist.scalper.symbols.map(s => String(s).toUpperCase())
+            : monitoredSymbolsByBot.scalper;
+        monitoredSymbolsByBot = { classic: cSyms, scalper: sSyms };
+    }
+
+    if (chartBotSymbolSelect) {
+        const cOpts = (monitoredSymbolsByBot.classic || [])
+            .map(s => `<option value="${s}">🔵 ${s} — Clásico</option>`).join('');
+        const sOpts = (monitoredSymbolsByBot.scalper || [])
+            .map(s => `<option value="${s}">🟣 ${s} — Scalper</option>`).join('');
+        const nextHtml = `
+            <optgroup label="🔵 VinBot Clásico (Core)">${cOpts}</optgroup>
+            <optgroup label="🟣 VinBot Scalper (Satellite)">${sOpts}</optgroup>
+        `;
+        if (chartBotSymbolSelect.dataset.sig !== nextHtml) {
+            chartBotSymbolSelect.innerHTML = nextHtml;
+            chartBotSymbolSelect.dataset.sig = nextHtml;
+        }
+    }
+
+    const barEl = document.getElementById('chart-bot-symbols-bar');
+    if (barEl) {
+        const allChips = [
+            ...(monitoredSymbolsByBot.classic || []).map(s => ({ sym: s, bot: 'classic' })),
+            ...(monitoredSymbolsByBot.scalper || []).map(s => ({ sym: s, bot: 'scalper' }))
+        ];
+        const sig = allChips.map(x => `${x.bot}:${x.sym}`).join(',');
+        if (barEl.dataset.sig !== sig) {
+            barEl.dataset.sig = sig;
+            barEl.innerHTML = '<span style="font-size: 0.74rem; color: var(--text-secondary); margin-right: 0.25rem; font-weight: 600;">Monitoreadas:</span>';
+            allChips.forEach(({ sym, bot }) => {
+                const isScalper = bot === 'scalper';
+                const chip = document.createElement('button');
+                chip.type = 'button';
+                chip.className = 'chart-bot-chip';
+                chip.dataset.symbol = sym;
+                chip.dataset.bot = bot;
+                chip.style.cssText = `
+                    padding: 0.25rem 0.65rem;
+                    border-radius: 999px;
+                    font-size: 0.74rem;
+                    font-weight: 700;
+                    cursor: pointer;
+                    border: 1px solid ${isScalper ? 'rgba(168, 85, 247, 0.45)' : 'rgba(59, 130, 246, 0.45)'};
+                    background: ${isScalper ? 'rgba(168, 85, 247, 0.16)' : 'rgba(59, 130, 246, 0.16)'};
+                    color: ${isScalper ? '#d8b4fe' : '#93c5fd'};
+                    transition: all 0.15s ease;
+                `;
+                chip.title = `Ver gráfica de ${sym} (${isScalper ? 'Monitoreada por Scalper' : 'Monitoreada por Clásico'})`;
+                chip.textContent = `${isScalper ? '🟣' : '🔵'} ${sym}`;
+                chip.addEventListener('click', () => selectChartBotSymbol(sym));
+                barEl.appendChild(chip);
+            });
+        }
+    }
+
+    updateChartActiveSymbolUI();
+}
+
+if (chartBotSymbolSelect) {
+    chartBotSymbolSelect.addEventListener('change', (e) => {
+        selectChartBotSymbol(e.target.value);
+    });
+}
 
 function _parseUtcTimestampMs(ts) {
     if (!ts) return null;
@@ -1428,8 +1568,9 @@ function openTradeOnChart(tradeCtx) {
     }
 
     currentChartSymbol = sym;
-    if (chartSymbolSearch) chartSymbolSearch.value = sym;
+    if (chartSymbolSearch) chartSymbolSearch.value = '';
 
+    updateChartActiveSymbolUI();
     renderChartTradeBanner();
     switchTab('tab-market');
     fetchHistoricalData(currentChartSymbol, currentChartInterval);
@@ -1715,6 +1856,7 @@ chartSymbolSearch.addEventListener('keypress', (e) => {
                 selectedChartTrade = null;
             }
             currentChartSymbol = symbol;
+            updateChartActiveSymbolUI();
             fetchHistoricalData(currentChartSymbol, currentChartInterval);
         }
     }

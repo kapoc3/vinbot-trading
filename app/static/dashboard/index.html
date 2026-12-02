@@ -265,14 +265,22 @@
              ==================================================================== -->
         <div class="tab-pane" id="tab-market">
             <section class="section-container glass">
-                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.25rem; flex-wrap: wrap; gap: 1rem;">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.85rem; flex-wrap: wrap; gap: 1rem;">
                     <div>
-                        <h2 style="margin-bottom: 0.2rem; border-left: 4px solid var(--accent-purple); padding-left: 0.75rem;">Historial de Precios en Vivo</h2>
-                        <span style="font-size: 0.8rem; color: var(--text-secondary); padding-left: 0.75rem;">Gráfico interactivo de Binance API con velas y área</span>
+                        <div style="display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap;">
+                            <h2 style="margin-bottom: 0; border-left: 4px solid var(--accent-purple); padding-left: 0.75rem;">Historial de Precios en Vivo</h2>
+                            <span id="chart-active-symbol-badge" style="font-size: 0.76rem; padding: 3px 10px; border-radius: 9999px; background: rgba(59, 130, 246, 0.2); color: #93c5fd; border: 1px solid rgba(59, 130, 246, 0.4); font-weight: 700;">
+                                BTCUSDC • 🔵 Clásico
+                            </span>
+                        </div>
+                        <span style="font-size: 0.8rem; color: var(--text-secondary); padding-left: 0.75rem;">Gráfico interactivo de Binance API con velas, área y monedas monitoreadas por bot</span>
                     </div>
-                    <div class="chart-controls" style="display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap;">
+                    <div class="chart-controls" style="display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap;">
+                        <select id="chart-bot-symbol-select" class="chart-select" title="Seleccionar moneda monitoreada por tus bots" style="min-width: 190px;">
+                            <option value="BTCUSDC">🔵 BTCUSDC (Clásico)</option>
+                        </select>
                         <div style="position: relative;">
-                            <input type="text" id="chart-symbol-search" class="chart-input" placeholder="Buscar par (ej: SOLUSDC)" style="width: 180px;">
+                            <input type="text" id="chart-symbol-search" class="chart-input" placeholder="Otro par (ej: ADAUSDC)" style="width: 165px;">
                         </div>
                         <select id="chart-interval-select" class="chart-select">
                             <option value="1m">1m</option>
@@ -287,6 +295,10 @@
                             <button class="btn btn-chart-type" id="btn-chart-candle" title="Gráfico de Velas" style="padding: 0.4rem 0.65rem; font-size: 0.9rem;">🕯️</button>
                         </div>
                     </div>
+                </div>
+                <!-- Barra rápida de monedas monitoreadas por Clásico y Scalper -->
+                <div id="chart-bot-symbols-bar" style="display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap; margin-bottom: 0.95rem; padding: 0.55rem 0.75rem; border-radius: 10px; background: rgba(15, 23, 42, 0.45); border: 1px solid rgba(255,255,255,0.06);">
+                    <span style="font-size: 0.74rem; color: var(--text-secondary); margin-right: 0.25rem;">Monitoreadas:</span>
                 </div>
                 <div id="chart-trade-banner" style="display: none; margin-bottom: 0.9rem; padding: 0.7rem 1rem; border-radius: 10px; background: rgba(16, 185, 129, 0.1); border: 1px solid rgba(16, 185, 129, 0.35); align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 0.65rem;">
                     <div id="chart-trade-banner-text" style="display: flex; align-items: center; gap: 0.65rem; flex-wrap: wrap; font-size: 0.85rem; color: #e2e8f0;"></div>
@@ -778,6 +790,6 @@
     <!-- Floating Notification Container -->
     <div class="toast-container" id="toast-container"></div>
 
-    <script src="app.js?v=17"></script>
+    <script src="app.js?v=18"></script>
 </body>
 </html>
