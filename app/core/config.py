@@ -56,6 +56,9 @@ class Settings(BaseSettings):
     # BTC Directional Filter
     ENABLE_BTC_DIRECTIONAL_FILTER: bool = True
     BTC_DIRECTION_EMA: int = 200
+    ENABLE_OVERSOLD_REBOUND_EXCEPTION: bool = True  # Allow reduced-size (0.7x) counter-trend bounce entries at extreme oversold floors
+    OVERSOLD_REBOUND_RSI: float = 26.0  # Max RSI required to trigger counter-trend rebound below BTC EMA200
+    OVERSOLD_REBOUND_MAX_EMA_DIST_PCT: float = 2.5  # Max % below BTC EMA200 (blocks entries during violent crashes)
     ENABLE_MACRO_SL_TIGHTENING: bool = True  # Tighten SL on losing positions if BTC breaks below EMA200
     MACRO_BREAKDOWN_PCT: float = 0.35  # % below BTC EMA200 for 2 consecutive candles to confirm breakdown
     MACRO_TIGHTENED_SL_PCT: float = 0.90  # Tightened SL % (replaces -1.5% only during confirmed BTC breakdown)

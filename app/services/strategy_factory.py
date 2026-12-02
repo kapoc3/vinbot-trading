@@ -322,7 +322,7 @@ class DynamicStrategyProxy:
                         )
                         return None
 
-        # 4. BTC Directional Filter Veto (Macro Regime)
+        # 4. BTC Directional Filter Veto (Macro Regime) with Extreme Oversold Rebound Exception
         if signal == "BUY" and settings.ENABLE_BTC_DIRECTIONAL_FILTER:
             quote = "USDC" if "USDC" in symbol else "USDT"
             benchmark = f"BTC{quote}"
@@ -331,8 +331,45 @@ class DynamicStrategyProxy:
             current_btc_price = btc_data.closes[-1] if btc_data.closes else 0.0
             
             if btc_ema is not None and current_btc_price < btc_ema:
-                logger.info(f"VETO | {symbol} BUY vetoed: {benchmark} Macro Trend is Bearish (Price {current_btc_price:.2f} < EMA {btc_ema:.2f})")
-                return None
+                rebound_allowed = False
+                if getattr(settings, "ENABLE_OVERSOLD_REBOUND_EXCEPTION", True):
+                    sym_data = get_symbol_data(symbol)
+                    sym_rsi = sym_data.get_rsi()
+                    bb = sym_data.get_bollinger_bands()
+                    btc_dist_pct = ((btc_ema - current_btc_price) / btc_ema) * 100.0
+                    max_dist = float(getattr(settings, "OVERSOLD_REBOUND_MAX_EMA_DIST_PCT", 2.5))
+                    max_rsi = float(getattr(settings, "OVERSOLD_REBOUND_RSI", 26.0))
+
+                    if (
+                        sym_rsi is not None
+                        and sym_rsi <= max_rsi
+                        and btc_dist_pct <= max_dist
+                        and bb is not None
+                        and len(sym_data.closes) >= 2
+                        and len(sym_data.highs) >= 1
+                        and len(sym_data.lows) >= 1
+                    ):
+                        c_now = float(sym_data.closes[-1])
+                        c_prev = float(sym_data.closes[-2])
+                        h_now = float(sym_data.highs[-1])
+                        l_now = float(sym_data.lows[-1])
+                        c_range = h_now - l_now
+                        lower_bb = float(bb.get("lower", 0.0)) if isinstance(bb, dict) else float(bb[2])
+                        near_lower_bb = lower_bb > 0 and c_now <= lower_bb * 1.0015
+                        bounce_ok = (c_now >= c_prev) or (c_range > 0 and ((c_now - l_now) / c_range) >= 0.45)
+
+                        if near_lower_bb and bounce_ok:
+                            rebound_allowed = True
+                            ensemble_mult *= 0.70
+                            logger.info(
+                                f"REBOUND EXCEPTION | {symbol} BUY allowed below {benchmark} EMA{settings.BTC_DIRECTION_EMA} "
+                                f"(-{btc_dist_pct:.2f}%): Extreme oversold RSI {sym_rsi:.2f} <= {max_rsi:.1f} + lower BB + "
+                                f"bounce confirmed (reduced sizing 0.70x)"
+                            )
+
+                if not rebound_allowed:
+                    logger.info(f"VETO | {symbol} BUY vetoed: {benchmark} Macro Trend is Bearish (Price {current_btc_price:.2f} < EMA {btc_ema:.2f})")
+                    return None
 
         # 5. Relative Strength Filter Veto (vs BTC)
         quote = "USDC" if "USDC" in symbol else "USDT"
