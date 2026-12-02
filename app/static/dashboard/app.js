@@ -283,9 +283,10 @@ function updateUI(data) {
     // 6. Render Local AI & Microstructure Analytics
     renderMLInsights(data.ml_insights || {});
 
-    // 7. Render Bot Comparison (Classic vs Scalper) & Closed Buy-Sell Cycles
+    // 7. Render Bot Comparison (Classic vs Scalper), Closed Buy-Sell Cycles & Market Recent Operations
     renderBotComparison(data.bot_comparison || null);
     renderClosedCycles(data.closed_cycles || []);
+    renderMarketRecentOps(data.closed_cycles || [], data.recent_trades || [], data.active_positions || {});
 }
 
 function renderWalletPortfolio(wallet) {
@@ -1231,7 +1232,168 @@ function renderChartTradeBanner() {
 function clearChartTradeMarker() {
     selectedChartTrade = null;
     renderChartTradeBanner();
+    renderMarketRecentOps();
     fetchHistoricalData(currentChartSymbol, currentChartInterval);
+}
+
+let lastMarketCycles = [];
+let lastMarketTrades = [];
+let lastMarketActivePositions = {};
+
+function renderMarketRecentOps(cycles, trades, activePositions) {
+    if (cycles !== undefined) lastMarketCycles = cycles || [];
+    if (trades !== undefined) lastMarketTrades = trades || [];
+    if (activePositions !== undefined) lastMarketActivePositions = activePositions || {};
+
+    const listEl = document.getElementById('market-recent-ops-list');
+    const countEl = document.getElementById('market-recent-ops-count');
+    if (!listEl) return;
+
+    const items = [];
+
+    // 1. Include any active open positions first so user can inspect live entry + SL
+    Object.keys(lastMarketActivePositions || {}).forEach(sym => {
+        const pos = lastMarketActivePositions[sym];
+        if (!pos) return;
+        items.push({
+            id: `open-${sym}`,
+            isOpen: true,
+            symbol: sym,
+            bot: pos.bot || 'classic',
+            entryPrice: parseFloat(pos.entry_price || 0),
+            exitPrice: 0,
+            slPrice: parseFloat(pos.sl_price || 0),
+            entryTime: pos.entry_time || null,
+            exitTime: null,
+            pnlUsd: parseFloat(pos.unrealized_pnl_usd || 0),
+            pnlPct: parseFloat(pos.unrealized_pnl_pct || 0),
+            label: 'Posición Abierta',
+            dateStr: 'En vivo'
+        });
+    });
+
+    // 2. Append latest closed cycles (up to 10 total operations)
+    const remainingSlots = Math.max(0, 10 - items.length);
+    (lastMarketCycles || []).slice(0, remainingSlots).forEach(c => {
+        let dateStr = c.timestamp || '';
+        if (c.timestamp) {
+            const isoStr = c.timestamp.includes(' ') ? c.timestamp.replace(' ', 'T') : c.timestamp;
+            const d = new Date(isoStr + 'Z');
+            if (!isNaN(d.getTime())) dateStr = d.toLocaleString();
+        }
+        items.push({
+            id: `cycle-${c.sell_order_id}`,
+            isOpen: false,
+            symbol: c.symbol,
+            bot: c.bot || 'classic',
+            entryPrice: parseFloat(c.avg_buy_price || 0),
+            exitPrice: parseFloat(c.sell_price || 0),
+            slPrice: 0,
+            entryTime: (c.matched_details && c.matched_details[0] && c.matched_details[0].buy_timestamp) || null,
+            exitTime: c.timestamp,
+            pnlUsd: parseFloat(c.pnl_usd || 0),
+            pnlPct: parseFloat(c.pnl_pct || 0),
+            label: `Ciclo #${c.sell_order_id}`,
+            dateStr
+        });
+    });
+
+    // Fallback to latest individual orders if no closed cycles exist yet
+    if (items.length === 0 && lastMarketTrades.length > 0) {
+        lastMarketTrades.slice(0, 10).forEach(t => {
+            const isBuy = (t.side || '').toUpperCase() === 'BUY';
+            let dateStr = t.timestamp || '';
+            if (t.timestamp) {
+                const isoStr = t.timestamp.includes(' ') ? t.timestamp.replace(' ', 'T') : t.timestamp;
+                const d = new Date(isoStr + 'Z');
+                if (!isNaN(d.getTime())) dateStr = d.toLocaleString();
+            }
+            items.push({
+                id: `order-${t.order_id}`,
+                isOpen: isBuy && t.trade_status !== 'SOLD',
+                symbol: t.symbol,
+                bot: t.bot || 'classic',
+                entryPrice: isBuy ? parseFloat(t.price || 0) : parseFloat(t.avg_buy_price || 0),
+                exitPrice: isBuy ? (t.trade_status === 'SOLD' ? parseFloat(t.sell_price || 0) : 0) : parseFloat(t.price || 0),
+                slPrice: 0,
+                entryTime: isBuy ? t.timestamp : null,
+                exitTime: isBuy ? null : t.timestamp,
+                pnlUsd: t.pnl_usd !== undefined && t.pnl_usd !== null ? parseFloat(t.pnl_usd) : null,
+                pnlPct: t.pnl_pct !== undefined && t.pnl_pct !== null ? parseFloat(t.pnl_pct) : 0,
+                label: `Orden ${t.side} #${t.order_id}`,
+                dateStr
+            });
+        });
+    }
+
+    if (countEl) {
+        countEl.textContent = `${items.length} ${items.length === 1 ? 'operación' : 'operaciones'}`;
+    }
+
+    if (items.length === 0) {
+        listEl.innerHTML = '<div class="loading-placeholder" style="padding: 0.75rem;">Sin operaciones recientes para mostrar en gráfica.</div>';
+        return;
+    }
+
+    listEl.innerHTML = '';
+    items.forEach(item => {
+        const isSelected = selectedChartTrade && selectedChartTrade.label === item.label && selectedChartTrade.symbol === item.symbol;
+        const isWin = (item.pnlUsd ?? 0) >= 0;
+        const pnlColor = isWin ? 'var(--accent-green)' : 'var(--accent-red)';
+        const borderColor = isSelected
+            ? 'rgba(16, 185, 129, 0.85)'
+            : (item.isOpen ? 'rgba(59, 130, 246, 0.45)' : 'rgba(255, 255, 255, 0.08)');
+        const bgColor = isSelected ? 'rgba(16, 185, 129, 0.12)' : 'rgba(15, 23, 42, 0.5)';
+
+        const statusBadge = item.isOpen
+            ? '<span style="font-size: 0.66rem; padding: 2px 6px; border-radius: 999px; background: rgba(59, 130, 246, 0.22); color: #93c5fd; font-weight: 700;">EN CURSO</span>'
+            : `<span style="font-size: 0.66rem; padding: 2px 6px; border-radius: 999px; background: ${isWin ? 'rgba(16, 185, 129, 0.18)' : 'rgba(239, 68, 68, 0.18)'}; color: ${pnlColor}; font-weight: 700;">${isWin ? 'GANANCIA' : 'STOP LOSS'}</span>`;
+
+        const pnlText = item.pnlUsd !== null && !isNaN(item.pnlUsd)
+            ? `<strong style="color: ${pnlColor}; font-size: 0.85rem;">${item.pnlUsd >= 0 ? '+' : ''}$${item.pnlUsd.toFixed(4)} (${item.pnlPct >= 0 ? '+' : ''}${item.pnlPct.toFixed(2)}%)</strong>`
+            : '<span style="color: var(--text-secondary); font-size: 0.8rem;">-</span>';
+
+        const priceLine = item.exitPrice > 0
+            ? `🟢 ${_formatChartPrice(item.entryPrice)} → 🏁 ${_formatChartPrice(item.exitPrice)}`
+            : `🟢 ${_formatChartPrice(item.entryPrice)}${item.slPrice > 0 ? ` • 🛑 SL ${_formatChartPrice(item.slPrice)}` : ''}`;
+
+        const card = document.createElement('div');
+        card.style.cssText = `padding: 0.75rem 0.9rem; border-radius: 10px; background: ${bgColor}; border: 1px solid ${borderColor}; cursor: pointer; transition: all 0.2s ease;`;
+        card.title = `Clic para ver marcadores de ${item.symbol} (${item.label}) en la gráfica`;
+        card.innerHTML = `
+            <div style="display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; margin-bottom: 0.35rem;">
+                <div style="display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap;">
+                    <strong style="color: #ffffff; font-size: 0.92rem;">${item.symbol}</strong>
+                    ${getBotBadgeHtml(item.bot)}
+                    ${statusBadge}
+                </div>
+                <span style="font-size: 0.72rem; color: #93c5fd; font-weight: 700;">${isSelected ? '🎯 EN GRÁFICA' : '📈 Ver'}</span>
+            </div>
+            <div style="font-size: 0.78rem; color: #cbd5e1; margin-bottom: 0.3rem;">${priceLine}</div>
+            <div style="display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; font-size: 0.72rem; color: var(--text-secondary);">
+                <span>${item.label} • ${item.dateStr}</span>
+                ${pnlText}
+            </div>
+        `;
+        card.addEventListener('click', () => {
+            openTradeOnChart({
+                symbol: item.symbol,
+                bot: item.bot,
+                entryPrice: item.entryPrice,
+                exitPrice: item.exitPrice,
+                slPrice: item.slPrice,
+                entryTime: item.entryTime,
+                exitTime: item.exitTime,
+                pnlUsd: item.pnlUsd,
+                pnlPct: item.pnlPct,
+                label: item.label
+            });
+            renderMarketRecentOps();
+            const chartEl = document.getElementById('chart-trade-banner') || document.getElementById('chart-container');
+            if (chartEl) chartEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        });
+        listEl.appendChild(card);
+    });
 }
 
 if (btnClearChartMarker) {
