@@ -1007,9 +1007,9 @@ function renderTrades(trades) {
             openTradeOnChart({
                 symbol: trade.symbol,
                 bot: trade.bot || 'classic',
-                entryPrice: isBuy ? price : (trade.avg_buy_price || 0),
+                entryPrice: isBuy ? price : (trade.buy_price || trade.avg_buy_price || 0),
                 exitPrice: isBuy ? (trade.trade_status === 'SOLD' ? trade.sell_price : 0) : price,
-                entryTime: isBuy ? trade.timestamp : null,
+                entryTime: isBuy ? trade.timestamp : ((trade.matched_details && trade.matched_details[0] && trade.matched_details[0].buy_timestamp) || null),
                 exitTime: isBuy ? null : trade.timestamp,
                 pnlUsd: trade.pnl_usd,
                 pnlPct: trade.pnl_pct,
@@ -1615,6 +1615,14 @@ function renderHistoricalChart(data, type) {
             const t = selectedChartTrade;
             const minTime = Number(data[0].time);
             const maxTime = Number(data[data.length - 1].time);
+            const candleStepMs = data.length >= 2 ? Math.max(60000, Number(data[1].time) - Number(data[0].time)) : 3600000;
+            const maxVisibleTime = maxTime + candleStepMs;
+
+            const fmtTimeShort = (ms) => {
+                if (!ms) return '';
+                const d = new Date(ms);
+                return isNaN(d.getTime()) ? '' : ` (${d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })})`;
+            };
 
             if (t.entryPrice > 0) {
                 yaxisAnn.push({
@@ -1628,47 +1636,44 @@ function renderHistoricalChart(data, type) {
                         text: `🟢 ENTRADA ${_formatChartPrice(t.entryPrice)}`
                     }
                 });
-                if (t.entryTimeMs && t.entryTimeMs >= minTime && t.entryTimeMs <= maxTime) {
+                if (t.entryTimeMs && t.entryTimeMs >= minTime && t.entryTimeMs <= maxVisibleTime) {
                     pointsAnn.push({
-                        x: t.entryTimeMs,
+                        x: Math.min(t.entryTimeMs, maxTime),
                         y: t.entryPrice,
-                        marker: { size: 7, fillColor: '#10b981', strokeColor: '#ffffff', strokeWidth: 2 },
+                        marker: { size: 8, fillColor: '#10b981', strokeColor: '#ffffff', strokeWidth: 2.5 },
                         label: {
                             borderColor: '#10b981',
-                            offsetY: -10,
-                            style: { color: '#ffffff', background: '#059669', fontSize: '11px', fontWeight: 700 },
-                            text: `▲ ENTRADA ${_formatChartPrice(t.entryPrice)}`
+                            offsetY: -12,
+                            style: { color: '#ffffff', background: '#059669', fontSize: '11px', fontWeight: 700, padding: { left: 6, right: 6, top: 2, bottom: 2 } },
+                            text: `🟢 ENTRADA ${_formatChartPrice(t.entryPrice)}${fmtTimeShort(t.entryTimeMs)}`
                         }
                     });
                 }
             }
 
             if (t.exitPrice > 0) {
-                const isWin = t.entryPrice > 0 ? t.exitPrice >= t.entryPrice : true;
-                const exitBg = isWin ? '#2563eb' : '#dc2626';
-                const exitBorder = isWin ? '#60a5fa' : '#f87171';
                 yaxisAnn.push({
                     y: t.exitPrice,
-                    borderColor: exitBorder,
+                    borderColor: '#ef4444',
                     strokeDashArray: 4,
                     borderWidth: 2,
                     label: {
-                        borderColor: exitBorder,
+                        borderColor: '#ef4444',
                         position: 'left',
-                        style: { color: '#ffffff', background: exitBg, fontSize: '11px', fontWeight: 700, padding: { left: 6, right: 6, top: 2, bottom: 2 } },
-                        text: `🏁 SALIDA ${_formatChartPrice(t.exitPrice)}`
+                        style: { color: '#ffffff', background: '#dc2626', fontSize: '11px', fontWeight: 700, padding: { left: 6, right: 6, top: 2, bottom: 2 } },
+                        text: `🔴 SALIDA ${_formatChartPrice(t.exitPrice)}`
                     }
                 });
-                if (t.exitTimeMs && t.exitTimeMs >= minTime && t.exitTimeMs <= maxTime) {
+                if (t.exitTimeMs && t.exitTimeMs >= minTime && t.exitTimeMs <= maxVisibleTime) {
                     pointsAnn.push({
-                        x: t.exitTimeMs,
+                        x: Math.min(t.exitTimeMs, maxTime),
                         y: t.exitPrice,
-                        marker: { size: 7, fillColor: exitBorder, strokeColor: '#ffffff', strokeWidth: 2 },
+                        marker: { size: 8, fillColor: '#ef4444', strokeColor: '#ffffff', strokeWidth: 2.5 },
                         label: {
-                            borderColor: exitBorder,
-                            offsetY: 22,
-                            style: { color: '#ffffff', background: exitBg, fontSize: '11px', fontWeight: 700 },
-                            text: `▼ SALIDA ${_formatChartPrice(t.exitPrice)}`
+                            borderColor: '#ef4444',
+                            offsetY: 24,
+                            style: { color: '#ffffff', background: '#dc2626', fontSize: '11px', fontWeight: 700, padding: { left: 6, right: 6, top: 2, bottom: 2 } },
+                            text: `🔴 SALIDA ${_formatChartPrice(t.exitPrice)}${fmtTimeShort(t.exitTimeMs)}`
                         }
                     });
                 }
@@ -1677,13 +1682,13 @@ function renderHistoricalChart(data, type) {
             if (t.slPrice > 0) {
                 yaxisAnn.push({
                     y: t.slPrice,
-                    borderColor: '#ef4444',
+                    borderColor: '#f59e0b',
                     strokeDashArray: 3,
                     borderWidth: 1.5,
                     label: {
-                        borderColor: '#ef4444',
+                        borderColor: '#f59e0b',
                         position: 'left',
-                        style: { color: '#ffffff', background: '#b91c1c', fontSize: '11px', fontWeight: 700, padding: { left: 6, right: 6, top: 2, bottom: 2 } },
+                        style: { color: '#ffffff', background: '#b45309', fontSize: '11px', fontWeight: 700, padding: { left: 6, right: 6, top: 2, bottom: 2 } },
                         text: `🛑 STOP LOSS ${_formatChartPrice(t.slPrice)}`
                     }
                 });
