@@ -1501,6 +1501,15 @@ function renderHistoricalChart(data, type) {
         theme: {
             mode: 'dark'
         },
+        dataLabels: {
+            enabled: false
+        },
+        markers: {
+            size: 0,
+            hover: {
+                size: 6
+            }
+        },
         grid: {
             borderColor: 'rgba(255, 255, 255, 0.05)',
             xaxis: {
@@ -1556,85 +1565,129 @@ function renderHistoricalChart(data, type) {
         colors: ['#8b5cf6', '#3b82f6', '#10b981', '#ef4444']
     };
 
-    // Overlay Entry / Exit / Stop-Loss annotations when a trade is selected for this symbol
-    if (selectedChartTrade && selectedChartTrade.symbol === currentChartSymbol && data && data.length > 0) {
-        const t = selectedChartTrade;
+    // Always annotate ONLY period High & Low + selected trade Entry / Exit / Stop-Loss markers
+    if (data && data.length > 0) {
         const yaxisAnn = [];
         const pointsAnn = [];
-        const minTime = Number(data[0].time);
-        const maxTime = Number(data[data.length - 1].time);
 
-        if (t.entryPrice > 0) {
-            yaxisAnn.push({
-                y: t.entryPrice,
-                borderColor: '#10b981',
-                strokeDashArray: 4,
-                borderWidth: 2,
-                label: {
-                    borderColor: '#10b981',
-                    style: { color: '#ffffff', background: '#059669', fontSize: '11px', fontWeight: 700, padding: { left: 6, right: 6, top: 2, bottom: 2 } },
-                    text: `🟢 ENTRADA ${_formatChartPrice(t.entryPrice)}`
-                }
-            });
-            if (t.entryTimeMs && t.entryTimeMs >= minTime && t.entryTimeMs <= maxTime) {
-                pointsAnn.push({
-                    x: t.entryTimeMs,
+        let maxPt = data[0];
+        let minPt = data[0];
+        let maxVal = type === 'candlestick' ? Number(data[0].high) : Number(data[0].close);
+        let minVal = type === 'candlestick' ? Number(data[0].low) : Number(data[0].close);
+        for (let i = 1; i < data.length; i++) {
+            const hi = type === 'candlestick' ? Number(data[i].high) : Number(data[i].close);
+            const lo = type === 'candlestick' ? Number(data[i].low) : Number(data[i].close);
+            if (hi > maxVal) {
+                maxVal = hi;
+                maxPt = data[i];
+            }
+            if (lo < minVal) {
+                minVal = lo;
+                minPt = data[i];
+            }
+        }
+
+        pointsAnn.push({
+            x: Number(maxPt.time),
+            y: maxVal,
+            marker: { size: 5, fillColor: '#a78bfa', strokeColor: '#ffffff', strokeWidth: 1.5 },
+            label: {
+                borderColor: '#8b5cf6',
+                offsetY: -8,
+                style: { color: '#ffffff', background: 'rgba(109, 40, 217, 0.92)', fontSize: '11px', fontWeight: 700, padding: { left: 6, right: 6, top: 2, bottom: 2 } },
+                text: `▲ Máx ${_formatChartPrice(maxVal)}`
+            }
+        });
+
+        pointsAnn.push({
+            x: Number(minPt.time),
+            y: minVal,
+            marker: { size: 5, fillColor: '#f59e0b', strokeColor: '#ffffff', strokeWidth: 1.5 },
+            label: {
+                borderColor: '#f59e0b',
+                offsetY: 22,
+                style: { color: '#ffffff', background: 'rgba(180, 83, 9, 0.92)', fontSize: '11px', fontWeight: 700, padding: { left: 6, right: 6, top: 2, bottom: 2 } },
+                text: `▼ Mín ${_formatChartPrice(minVal)}`
+            }
+        });
+
+        if (selectedChartTrade && selectedChartTrade.symbol === currentChartSymbol) {
+            const t = selectedChartTrade;
+            const minTime = Number(data[0].time);
+            const maxTime = Number(data[data.length - 1].time);
+
+            if (t.entryPrice > 0) {
+                yaxisAnn.push({
                     y: t.entryPrice,
-                    marker: { size: 7, fillColor: '#10b981', strokeColor: '#ffffff', strokeWidth: 2 },
+                    borderColor: '#10b981',
+                    strokeDashArray: 4,
+                    borderWidth: 2,
                     label: {
                         borderColor: '#10b981',
-                        offsetY: -10,
-                        style: { color: '#ffffff', background: '#059669', fontSize: '11px', fontWeight: 700 },
-                        text: `▲ ENTRADA ${_formatChartPrice(t.entryPrice)}`
+                        style: { color: '#ffffff', background: '#059669', fontSize: '11px', fontWeight: 700, padding: { left: 6, right: 6, top: 2, bottom: 2 } },
+                        text: `🟢 ENTRADA ${_formatChartPrice(t.entryPrice)}`
                     }
                 });
-            }
-        }
-
-        if (t.exitPrice > 0) {
-            const isWin = t.entryPrice > 0 ? t.exitPrice >= t.entryPrice : true;
-            const exitBg = isWin ? '#2563eb' : '#dc2626';
-            const exitBorder = isWin ? '#60a5fa' : '#f87171';
-            yaxisAnn.push({
-                y: t.exitPrice,
-                borderColor: exitBorder,
-                strokeDashArray: 4,
-                borderWidth: 2,
-                label: {
-                    borderColor: exitBorder,
-                    position: 'left',
-                    style: { color: '#ffffff', background: exitBg, fontSize: '11px', fontWeight: 700, padding: { left: 6, right: 6, top: 2, bottom: 2 } },
-                    text: `🏁 SALIDA ${_formatChartPrice(t.exitPrice)}`
+                if (t.entryTimeMs && t.entryTimeMs >= minTime && t.entryTimeMs <= maxTime) {
+                    pointsAnn.push({
+                        x: t.entryTimeMs,
+                        y: t.entryPrice,
+                        marker: { size: 7, fillColor: '#10b981', strokeColor: '#ffffff', strokeWidth: 2 },
+                        label: {
+                            borderColor: '#10b981',
+                            offsetY: -10,
+                            style: { color: '#ffffff', background: '#059669', fontSize: '11px', fontWeight: 700 },
+                            text: `▲ ENTRADA ${_formatChartPrice(t.entryPrice)}`
+                        }
+                    });
                 }
-            });
-            if (t.exitTimeMs && t.exitTimeMs >= minTime && t.exitTimeMs <= maxTime) {
-                pointsAnn.push({
-                    x: t.exitTimeMs,
+            }
+
+            if (t.exitPrice > 0) {
+                const isWin = t.entryPrice > 0 ? t.exitPrice >= t.entryPrice : true;
+                const exitBg = isWin ? '#2563eb' : '#dc2626';
+                const exitBorder = isWin ? '#60a5fa' : '#f87171';
+                yaxisAnn.push({
                     y: t.exitPrice,
-                    marker: { size: 7, fillColor: exitBorder, strokeColor: '#ffffff', strokeWidth: 2 },
+                    borderColor: exitBorder,
+                    strokeDashArray: 4,
+                    borderWidth: 2,
                     label: {
                         borderColor: exitBorder,
-                        offsetY: 22,
-                        style: { color: '#ffffff', background: exitBg, fontSize: '11px', fontWeight: 700 },
-                        text: `▼ SALIDA ${_formatChartPrice(t.exitPrice)}`
+                        position: 'left',
+                        style: { color: '#ffffff', background: exitBg, fontSize: '11px', fontWeight: 700, padding: { left: 6, right: 6, top: 2, bottom: 2 } },
+                        text: `🏁 SALIDA ${_formatChartPrice(t.exitPrice)}`
+                    }
+                });
+                if (t.exitTimeMs && t.exitTimeMs >= minTime && t.exitTimeMs <= maxTime) {
+                    pointsAnn.push({
+                        x: t.exitTimeMs,
+                        y: t.exitPrice,
+                        marker: { size: 7, fillColor: exitBorder, strokeColor: '#ffffff', strokeWidth: 2 },
+                        label: {
+                            borderColor: exitBorder,
+                            offsetY: 22,
+                            style: { color: '#ffffff', background: exitBg, fontSize: '11px', fontWeight: 700 },
+                            text: `▼ SALIDA ${_formatChartPrice(t.exitPrice)}`
+                        }
+                    });
+                }
+            }
+
+            if (t.slPrice > 0) {
+                yaxisAnn.push({
+                    y: t.slPrice,
+                    borderColor: '#ef4444',
+                    strokeDashArray: 3,
+                    borderWidth: 1.5,
+                    label: {
+                        borderColor: '#ef4444',
+                        position: 'left',
+                        style: { color: '#ffffff', background: '#b91c1c', fontSize: '11px', fontWeight: 700, padding: { left: 6, right: 6, top: 2, bottom: 2 } },
+                        text: `🛑 STOP LOSS ${_formatChartPrice(t.slPrice)}`
                     }
                 });
             }
-        }
-
-        if (t.slPrice > 0) {
-            yaxisAnn.push({
-                y: t.slPrice,
-                borderColor: '#ef4444',
-                strokeDashArray: 3,
-                borderWidth: 1.5,
-                label: {
-                    borderColor: '#ef4444',
-                    position: 'left',
-                    style: { color: '#ffffff', background: '#b91c1c', fontSize: '11px', fontWeight: 700, padding: { left: 6, right: 6, top: 2, bottom: 2 } },
-                    text: `🛑 STOP LOSS ${_formatChartPrice(t.slPrice)}`
-                }
-            });
         }
 
         options.annotations = { yaxis: yaxisAnn, points: pointsAnn };
