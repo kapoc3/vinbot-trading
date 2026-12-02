@@ -257,6 +257,40 @@ class DynamicStrategyProxy:
             except Exception as e:
                 logger.warning(f"AI TRIGGER | Error evaluating proactive AI signal for {symbol}: {e}")
 
+        # 2.5 Entry Quality Filters: Max Entry RSI Ceiling & Oversold Bounce Confirmation
+        if signal == "BUY":
+            symbol_data = get_symbol_data(symbol)
+            cur_rsi = symbol_data.get_rsi()
+            max_entry_rsi = float(getattr(settings, "MAX_ENTRY_RSI", 40.0))
+            if cur_rsi is not None and max_entry_rsi > 0 and cur_rsi > max_entry_rsi:
+                logger.info(
+                    f"VETO | {symbol} BUY vetoed: Entry RSI {cur_rsi:.2f} > MAX_ENTRY_RSI ({max_entry_rsi:.1f}) "
+                    f"(avoiding overextended mid-range entry)"
+                )
+                return None
+
+            if (
+                getattr(settings, "ENABLE_BOUNCE_CONFIRMATION", True)
+                and cur_rsi is not None
+                and cur_rsi < 35.0
+                and len(symbol_data.closes) >= 2
+                and len(symbol_data.highs) >= 1
+                and len(symbol_data.lows) >= 1
+            ):
+                c_now = float(symbol_data.closes[-1])
+                c_prev = float(symbol_data.closes[-2])
+                h_now = float(symbol_data.highs[-1])
+                l_now = float(symbol_data.lows[-1])
+                c_range = h_now - l_now
+                if c_now < c_prev and c_range > 0:
+                    close_pos = (c_now - l_now) / c_range
+                    if close_pos < 0.35:
+                        logger.info(
+                            f"VETO | {symbol} BUY vetoed: Bounce Confirmation blocked free-falling candle "
+                            f"(closed in bottom {close_pos * 100:.0f}% of range at RSI {cur_rsi:.2f}). Waiting for turn/absorption."
+                        )
+                        return None
+
         # 3. Volume Confirmation Veto (Only for BUY signals, strategy-aware)
         if signal == "BUY" and settings.ENABLE_VOLUME_CONFIRMATION:
             symbol_data = get_symbol_data(symbol)

@@ -32,6 +32,8 @@ class Settings(BaseSettings):
     TRADING_SYMBOLS: str = "BTCUSDT,ETHUSDT"
     LOG_LEVEL: str = "INFO"
     TRADING_STRATEGY: str = "RsiOnly" # RsiOnly | RsiWithDivergence | Auto | BollingerBands | MacdMaCross | Breakout
+    MAX_ENTRY_RSI: float = 40.0  # Reject BUY signals above this RSI to avoid buying overextended mid-range moves
+    ENABLE_BOUNCE_CONFIRMATION: bool = True  # In oversold dips (RSI<35), require green close or lower-wick buyer absorption
     BREAKOUT_VOLUME_MULTIPLIER: float = 1.5
     ENABLE_VOLUME_CONFIRMATION: bool = False
     VWAP_PERIOD: int = 50
