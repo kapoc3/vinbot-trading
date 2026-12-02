@@ -46,6 +46,7 @@ class Settings(BaseSettings):
     ENABLE_EARLY_AUTO_BE: bool = True  # Move SL to Break-Even + Fees early once trade moves into profit
     EARLY_BE_ACTIVATION_PCT: float = 0.55  # Gross % gain above entry required to lock risk-free BE+Fees SL
     EARLY_BE_BUFFER_PCT: float = 0.05  # Extra % cushion above round-trip fees for the locked BE stop
+    STRATEGY_SELL_MIN_NET_PCT: float = 1.10  # Let winners run: suppress 1m strategy SELL below +1.10% net (BE+Trailing TP manage exit)
     MIN_PROFIT_USD: float = 0.0  # Optional minimum profit floor in dollars to execute any sell
     
     # Binance Fee Deduction & Net Commission Protection

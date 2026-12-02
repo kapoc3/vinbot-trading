@@ -175,18 +175,27 @@ class DynamicStrategyProxy:
         signal = strategy_manager.get_strategy(symbol).analyze(symbol)
         ai_triggered = False
 
-        # 2.1 Fee & Profit Floor Guard for Technical Strategy SELL Signals
+        # 2.1 Let Winners Run & Fee Floor Guard for Technical Strategy SELL Signals
         if signal == "SELL":
             symbol_data = get_symbol_data(symbol)
             cur_price = symbol_data.closes[-1] if (symbol_data and symbol_data.closes) else 0.0
             entry_p = float(risk_manager.entry_prices.get(symbol, 0.0))
             be_factor = float(getattr(settings, "ROUND_TRIP_FEE_FACTOR", 1.0015))
+            min_net_pct = float(getattr(settings, "STRATEGY_SELL_MIN_NET_PCT", 1.10))
             if entry_p > 0 and cur_price > 0:
-                min_net_exit = entry_p * be_factor * 1.0040  # Require at least +0.40% net profit after fees
+                min_net_exit = entry_p * be_factor * (1.0 + (min_net_pct / 100.0))
                 if cur_price < min_net_exit:
                     logger.info(
-                        f"FEE GUARD | {symbol} Strategy SELL suppressed at {cur_price:.4f} "
-                        f"(Entry: {entry_p:.4f}, Min Net Profit Target: {min_net_exit:.4f})"
+                        f"LET WINNERS RUN | {symbol} 1m Strategy SELL suppressed at {cur_price:.4f} "
+                        f"(Entry: {entry_p:.4f}, Min Net Target +{min_net_pct:.2f}%: {min_net_exit:.4f}). "
+                        f"Auto-BE & Trailing TP managing exit."
+                    )
+                    signal = None
+                elif len(symbol_data.closes) >= 2 and cur_price > float(symbol_data.closes[-2]):
+                    # Price is still making higher closes on a green breakout candle — let Trailing TP ride the peak
+                    logger.info(
+                        f"LET WINNERS RUN | {symbol} Strategy SELL deferred at {cur_price:.4f}: "
+                        f"active bullish momentum (close > prev_close). Letting Trailing TP ride the rally."
                     )
                     signal = None
 
