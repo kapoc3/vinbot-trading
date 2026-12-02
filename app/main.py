@@ -84,8 +84,9 @@ async def dummy_strategy_callback(data: Dict[str, Any]):
     symbol_data = get_symbol_data(symbol)
     atr = symbol_data.get_atr()
 
-    # 0.5 Early Auto Break-Even Shield: lock SL at BE+Fees as soon as trade clears EARLY_BE_ACTIVATION_PCT
+    # 0.5 Early Auto Break-Even Shield & Macro Breakdown SL Tightening
     await risk_manager.check_early_breakeven(symbol, close_price)
+    await risk_manager.check_macro_sl_tightening(symbol, close_price)
 
     # 1. Check and update trailing TP state
     if risk_manager.should_check_trailing_tp(symbol):

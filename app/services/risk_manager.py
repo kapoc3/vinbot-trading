@@ -363,6 +363,56 @@ class RiskManager:
             return True
         return False
 
+    async def check_macro_sl_tightening(self, symbol: str, current_price: float) -> bool:
+        """
+        Macro Breakdown Tightening:
+        If a position is currently in floating loss (not yet at Break-Even) AND BTC closes
+        at least MACRO_BREAKDOWN_PCT (0.35%) below its EMA200 for 2 consecutive candles,
+        tighten Stop Loss from -1.5% to MACRO_TIGHTENED_SL_PCT (-0.90%) to cut crash damage in half.
+        Never touches winning or Break-Even-locked trades.
+        """
+        if not getattr(settings, "ENABLE_MACRO_SL_TIGHTENING", True):
+            return False
+
+        entry_price = self.entry_prices.get(symbol)
+        pos_meta = self.position_data.get(symbol)
+        if not entry_price or not pos_meta or entry_price <= 0 or current_price <= 0:
+            return False
+
+        # Never interfere with winning trades or already-protected Break-Even positions
+        if current_price >= entry_price or pos_meta.get("early_be_locked", False) or pos_meta.get("macro_sl_tightened", False):
+            return False
+
+        from app.services.indicators import get_symbol_data
+        quote = "USDC" if "USDC" in symbol else "USDT"
+        benchmark = f"BTC{quote}"
+        btc_data = get_symbol_data(benchmark)
+        if not btc_data or len(btc_data.closes) < 2:
+            return False
+
+        btc_ema = btc_data.get_ema(settings.BTC_DIRECTION_EMA)
+        if btc_ema is None or btc_ema <= 0:
+            return False
+
+        breakdown_pct = float(getattr(settings, "MACRO_BREAKDOWN_PCT", 0.35))
+        threshold = btc_ema * (1.0 - (breakdown_pct / 100.0))
+        if btc_data.closes[-1] < threshold and btc_data.closes[-2] < threshold:
+            tight_sl_pct = float(getattr(settings, "MACRO_TIGHTENED_SL_PCT", 0.90))
+            tight_sl = entry_price * (1.0 - (tight_sl_pct / 100.0))
+            current_sl = float(pos_meta.get("sl_price", 0.0))
+
+            if tight_sl > current_sl:
+                pos_meta["sl_price"] = tight_sl
+                pos_meta["macro_sl_tightened"] = True
+                await persistence.set_state(f"{symbol.lower()}_pos_meta", pos_meta)
+                logger.warning(
+                    f"RISK | 🛡️ MACRO BREAKDOWN SL TIGHTENED for {symbol}: {benchmark} below EMA{settings.BTC_DIRECTION_EMA} "
+                    f"by >{breakdown_pct:.2f}% for 2 candles ({btc_data.closes[-1]:.2f} < {threshold:.2f}). "
+                    f"SL raised {current_sl:.4f} -> {tight_sl:.4f} (-{tight_sl_pct:.2f}%)"
+                )
+                return True
+        return False
+
     def has_unprotected_losing_position(self, exclude_symbol: Optional[str] = None) -> Optional[str]:
         """Return symbol name if another open position is currently in floating loss without BE lock."""
         for sym, pos_meta in self.position_data.items():

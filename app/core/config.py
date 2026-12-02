@@ -54,6 +54,9 @@ class Settings(BaseSettings):
     # BTC Directional Filter
     ENABLE_BTC_DIRECTIONAL_FILTER: bool = True
     BTC_DIRECTION_EMA: int = 200
+    ENABLE_MACRO_SL_TIGHTENING: bool = True  # Tighten SL on losing positions if BTC breaks below EMA200
+    MACRO_BREAKDOWN_PCT: float = 0.35  # % below BTC EMA200 for 2 consecutive candles to confirm breakdown
+    MACRO_TIGHTENED_SL_PCT: float = 0.90  # Tightened SL % (replaces -1.5% only during confirmed BTC breakdown)
     
     # Dynamic Position Sizing
     ENABLE_DYNAMIC_SIZING: bool = True
