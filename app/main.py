@@ -84,6 +84,9 @@ async def dummy_strategy_callback(data: Dict[str, Any]):
     symbol_data = get_symbol_data(symbol)
     atr = symbol_data.get_atr()
 
+    # 0.5 Early Auto Break-Even Shield: lock SL at BE+Fees as soon as trade clears EARLY_BE_ACTIVATION_PCT
+    await risk_manager.check_early_breakeven(symbol, close_price)
+
     # 1. Check and update trailing TP state
     if risk_manager.should_check_trailing_tp(symbol):
         trailing_state = risk_manager.trailing_tp_state.get(symbol, {})
@@ -259,6 +262,13 @@ async def dummy_strategy_callback(data: Dict[str, Any]):
                         return
                     if risk_manager.is_position_open(symbol):
                         logger.info(f"EXECUTION | {symbol} BUY skipped: position already open in RiskManager.")
+                        return
+                    losing_sym = risk_manager.has_unprotected_losing_position(exclude_symbol=symbol)
+                    if losing_sym:
+                        logger.info(
+                            f"CORRELATION GUARD | {symbol} BUY skipped: {losing_sym} is currently open in floating loss "
+                            f"without Break-Even lock. Waiting for recovery or BE lock before adding exposure."
+                        )
                         return
                     pos_mult = rsi_strategy.get_position_multiplier(symbol) if hasattr(rsi_strategy, "get_position_multiplier") else 1.0
 

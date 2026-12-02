@@ -195,11 +195,13 @@ class RiskManager:
         if symbol in self.position_data:
             self.position_data[symbol]["current_price"] = current_price
 
-        # 1. Check Hard Stop Loss (dynamic price) - Unconditional emergency exit
+        # 1. Check Hard Stop Loss / Locked Break-Even Stop (dynamic price) - Unconditional exit
         sl_price = float(pos_meta.get("sl_price", 0.0))
         if current_price <= sl_price:
-            logger.warning(f"RISK | STOP LOSS triggered for {symbol} at {current_price} (Price <= {sl_price:.2f})")
-            return {"signal": "STOP_LOSS", "pnl": pnl_pct, "quantity": float(pos_meta.get("current_qty", 0.0))}
+            is_be_exit = bool(pos_meta.get("early_be_locked", False)) or (sl_price >= entry_price)
+            sig_name = "BREAKEVEN_EXIT" if is_be_exit else "STOP_LOSS"
+            logger.warning(f"RISK | {sig_name} triggered for {symbol} at {current_price} (Price <= {sl_price:.4f})")
+            return {"signal": sig_name, "pnl": pnl_pct, "quantity": float(pos_meta.get("current_qty", 0.0))}
 
         # Minimum Hold Time guard: prevent premature noise exits (OBI flip, micro-trailing) for MIN_HOLD_SECONDS
         entry_time = pos_meta.get("entry_time")
@@ -321,6 +323,61 @@ class RiskManager:
     def should_check_trailing_tp(self, symbol: str) -> bool:
         """Check if trailing TP is enabled."""
         return settings.ENABLE_TRAILING_TP and symbol in self.entry_prices
+
+    async def check_early_breakeven(self, symbol: str, current_price: float) -> bool:
+        """
+        Progressive Auto Break-Even strategy:
+        Once a trade moves into profit by EARLY_BE_ACTIVATION_PCT (default +0.55% gross),
+        immediately raise the Stop Loss to Break-Even + round-trip fees + micro-buffer,
+        eliminating downside risk while letting the trade run to TP1 / Trailing TP / Final TP.
+        """
+        if not getattr(settings, "ENABLE_EARLY_AUTO_BE", True):
+            return False
+
+        entry_price = self.entry_prices.get(symbol)
+        pos_meta = self.position_data.get(symbol)
+        if not entry_price or not pos_meta or entry_price <= 0 or current_price <= 0:
+            return False
+
+        if pos_meta.get("early_be_locked", False):
+            return False
+
+        gross_pnl_pct = ((current_price - entry_price) / entry_price) * 100.0
+        activation_pct = float(getattr(settings, "EARLY_BE_ACTIVATION_PCT", 0.55))
+        if gross_pnl_pct < activation_pct:
+            return False
+
+        buffer_pct = float(getattr(settings, "EARLY_BE_BUFFER_PCT", 0.05))
+        be_factor = settings.ROUND_TRIP_FEE_FACTOR * (1.0 + (buffer_pct / 100.0))
+        be_price = entry_price * be_factor
+        current_sl = float(pos_meta.get("sl_price", 0.0))
+
+        if be_price > current_sl and current_price > be_price:
+            pos_meta["sl_price"] = be_price
+            pos_meta["early_be_locked"] = True
+            await persistence.set_state(f"{symbol.lower()}_pos_meta", pos_meta)
+            logger.info(
+                f"RISK | 🔒 EARLY AUTO-BE LOCKED for {symbol}: price {current_price:.4f} (+{gross_pnl_pct:.2f}% >= +{activation_pct:.2f}%). "
+                f"SL raised {current_sl:.4f} -> {be_price:.4f} (Risk-Free Trade!)"
+            )
+            return True
+        return False
+
+    def has_unprotected_losing_position(self, exclude_symbol: Optional[str] = None) -> Optional[str]:
+        """Return symbol name if another open position is currently in floating loss without BE lock."""
+        for sym, pos_meta in self.position_data.items():
+            if exclude_symbol and sym == exclude_symbol:
+                continue
+            entry_p = self.entry_prices.get(sym, 0.0)
+            curr_q = float(pos_meta.get("current_qty", 0.0))
+            if entry_p <= 0 or curr_q <= 0:
+                continue
+            if pos_meta.get("early_be_locked", False):
+                continue
+            cur_p = float(pos_meta.get("current_price", entry_p) or entry_p)
+            if cur_p < entry_p:
+                return sym
+        return None
 
     def _get_fee_protected_floor(self, entry_price: float, buffer_pct: float = 0.15) -> float:
         """Minimum exit price that covers round-trip Binance fees plus a small net profit buffer."""

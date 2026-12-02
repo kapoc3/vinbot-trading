@@ -41,6 +41,9 @@ class Settings(BaseSettings):
     # Example: "1.0:30,2.0:30,3.0:40" -> At 1% gain sell 30%, at 2% sell 30%, at 3% sell remaining 40%
     PARTIAL_TP_LEVELS: str = "1.0:30,2.0:30,3.0:40"
     MOVE_SL_TO_BE_ON_TP1: bool = True
+    ENABLE_EARLY_AUTO_BE: bool = True  # Move SL to Break-Even + Fees early once trade moves into profit
+    EARLY_BE_ACTIVATION_PCT: float = 0.55  # Gross % gain above entry required to lock risk-free BE+Fees SL
+    EARLY_BE_BUFFER_PCT: float = 0.05  # Extra % cushion above round-trip fees for the locked BE stop
     MIN_PROFIT_USD: float = 0.0  # Optional minimum profit floor in dollars to execute any sell
     
     # Binance Fee Deduction & Net Commission Protection
