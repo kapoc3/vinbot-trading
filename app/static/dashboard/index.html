@@ -288,6 +288,10 @@
                         </div>
                     </div>
                 </div>
+                <div id="chart-trade-banner" style="display: none; margin-bottom: 0.9rem; padding: 0.7rem 1rem; border-radius: 10px; background: rgba(16, 185, 129, 0.1); border: 1px solid rgba(16, 185, 129, 0.35); align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 0.65rem;">
+                    <div id="chart-trade-banner-text" style="display: flex; align-items: center; gap: 0.65rem; flex-wrap: wrap; font-size: 0.85rem; color: #e2e8f0;"></div>
+                    <button class="btn btn-secondary" id="btn-clear-chart-marker" style="padding: 0.25rem 0.65rem; font-size: 0.76rem;">✕ Quitar marcador</button>
+                </div>
                 <div id="chart-container" style="min-height: 420px; width: 100%; position: relative;">
                     <div id="historical-chart"></div>
                     <div id="chart-loading-overlay" class="chart-overlay">
@@ -760,6 +764,6 @@
     <!-- Floating Notification Container -->
     <div class="toast-container" id="toast-container"></div>
 
-    <script src="app.js?v=13"></script>
+    <script src="app.js?v=14"></script>
 </body>
 </html>

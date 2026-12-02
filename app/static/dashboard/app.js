@@ -800,12 +800,13 @@ function renderClosedCycles(cycles) {
                         <span style="font-size: 0.75rem; color: var(--text-secondary);">Venta #${c.sell_order_id} • ${dateStr}</span>
                     </div>
                 </div>
-                <div style="display: flex; align-items: center; gap: 1rem;">
+                <div style="display: flex; align-items: center; gap: 0.75rem;">
                     <div style="text-align: right;">
                         <span class="side-badge ${isWin ? 'buy' : 'sell'}" style="font-size: 0.85rem; font-weight: 800;">
                             ${isWin ? '+' : ''}$${pnlUsd.toFixed(4)} USDC (${isWin ? '+' : ''}${pnlPct.toFixed(2)}%)
                         </span>
                     </div>
+                    <button class="btn btn-secondary btn-view-cycle-chart" style="padding: 0.25rem 0.6rem; font-size: 0.75rem;" title="Ver punto de entrada y salida en la gráfica">📈 Gráfica</button>
                     <span class="collapsible-chevron">▼</span>
                 </div>
             </div>
@@ -836,6 +837,23 @@ function renderClosedCycles(cycles) {
                 ${detailsList}
             </div>
         `;
+        const chartBtn = card.querySelector('.btn-view-cycle-chart');
+        if (chartBtn) {
+            chartBtn.addEventListener('click', (ev) => {
+                ev.stopPropagation();
+                openTradeOnChart({
+                    symbol: c.symbol,
+                    bot: c.bot || 'classic',
+                    entryPrice: c.avg_buy_price,
+                    exitPrice: c.sell_price,
+                    entryTime: (c.matched_details && c.matched_details[0] && c.matched_details[0].buy_timestamp) || null,
+                    exitTime: c.timestamp,
+                    pnlUsd: c.pnl_usd,
+                    pnlPct: c.pnl_pct,
+                    label: `Ciclo #${c.sell_order_id}`
+                });
+            });
+        }
         grid.appendChild(card);
     });
 
@@ -960,6 +978,8 @@ function renderTrades(trades) {
             `;
         }
 
+        row.style.cursor = 'pointer';
+        row.title = `Clic para ver punto de entrada de ${trade.symbol} en la gráfica`;
         row.innerHTML = `
             <td>${dateStr}</td>
             <td>
@@ -967,7 +987,10 @@ function renderTrades(trades) {
                 ${linkedHtml}
             </td>
             <td>
-                <div style="font-weight: 600;">${trade.symbol}</div>
+                <div style="display: flex; align-items: center; gap: 0.4rem;">
+                    <span style="font-weight: 600;">${trade.symbol}</span>
+                    <span style="font-size: 0.72rem; color: #93c5fd;" title="Ver en gráfica">📈</span>
+                </div>
                 <div style="margin-top: 3px;">${getBotBadgeHtml(trade.bot)}</div>
             </td>
             <td><span class="side-badge ${side.toLowerCase()}">${side}</span></td>
@@ -978,6 +1001,20 @@ function renderTrades(trades) {
             </td>
             <td>${pnlHtml}</td>
         `;
+        row.addEventListener('click', () => {
+            const isBuy = side === 'BUY';
+            openTradeOnChart({
+                symbol: trade.symbol,
+                bot: trade.bot || 'classic',
+                entryPrice: isBuy ? price : (trade.avg_buy_price || 0),
+                exitPrice: isBuy ? (trade.trade_status === 'SOLD' ? trade.sell_price : 0) : price,
+                entryTime: isBuy ? trade.timestamp : null,
+                exitTime: isBuy ? null : trade.timestamp,
+                pnlUsd: trade.pnl_usd,
+                pnlPct: trade.pnl_pct,
+                label: `Orden ${side} #${trade.order_id}`
+            });
+        });
         tradesTbody.appendChild(row);
     });
 
@@ -1126,6 +1163,7 @@ let chartInstance = null;
 let currentChartSymbol = 'BTCUSDC';
 let currentChartInterval = '1h';
 let currentChartType = 'area'; // 'area' or 'candlestick'
+let selectedChartTrade = null; // { symbol, bot, entryPrice, exitPrice, slPrice, entryTime, exitTime, pnlUsd, pnlPct, label }
 
 // DOM elements for Chart
 const chartSymbolSearch = document.getElementById('chart-symbol-search');
@@ -1133,6 +1171,108 @@ const chartIntervalSelect = document.getElementById('chart-interval-select');
 const btnChartArea = document.getElementById('btn-chart-area');
 const btnChartCandle = document.getElementById('btn-chart-candle');
 const chartLoadingOverlay = document.getElementById('chart-loading-overlay');
+const btnClearChartMarker = document.getElementById('btn-clear-chart-marker');
+
+function _parseUtcTimestampMs(ts) {
+    if (!ts) return null;
+    if (typeof ts === 'number') return ts;
+    const raw = String(ts).trim();
+    if (!raw) return null;
+    const iso = raw.includes('T') ? raw : raw.replace(' ', 'T');
+    const withZone = /(Z|[+-]\d{2}:\d{2})$/.test(iso) ? iso : `${iso}Z`;
+    const d = new Date(withZone);
+    return isNaN(d.getTime()) ? null : d.getTime();
+}
+
+function _formatChartPrice(val) {
+    const num = parseFloat(val);
+    if (isNaN(num)) return '$0.00';
+    return num >= 100 ? `$${num.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : `$${num.toFixed(4)}`;
+}
+
+function renderChartTradeBanner() {
+    const banner = document.getElementById('chart-trade-banner');
+    const textEl = document.getElementById('chart-trade-banner-text');
+    if (!banner || !textEl) return;
+
+    if (!selectedChartTrade || selectedChartTrade.symbol !== currentChartSymbol) {
+        banner.style.display = 'none';
+        return;
+    }
+
+    const t = selectedChartTrade;
+    const parts = [
+        `<strong style="color:#ffffff;">🎯 ${t.symbol}</strong>`,
+        getBotBadgeHtml(t.bot || 'classic'),
+    ];
+    if (t.label) {
+        parts.push(`<span style="color:var(--text-secondary);">${t.label}</span>`);
+    }
+    if (t.entryPrice > 0) {
+        parts.push(`<span style="color:#34d399;font-weight:700;">🟢 Entrada: ${_formatChartPrice(t.entryPrice)}</span>`);
+    }
+    if (t.exitPrice > 0) {
+        parts.push(`<span style="color:#60a5fa;font-weight:700;">🏁 Salida: ${_formatChartPrice(t.exitPrice)}</span>`);
+    }
+    if (t.slPrice > 0) {
+        parts.push(`<span style="color:#f87171;font-weight:700;">🛑 SL: ${_formatChartPrice(t.slPrice)}</span>`);
+    }
+    if (t.pnlUsd !== null && t.pnlUsd !== undefined && !isNaN(parseFloat(t.pnlUsd))) {
+        const pUsd = parseFloat(t.pnlUsd);
+        const pPct = parseFloat(t.pnlPct || 0);
+        const pColor = pUsd >= 0 ? '#34d399' : '#f87171';
+        parts.push(`<span style="color:${pColor};font-weight:800;">PnL: ${pUsd >= 0 ? '+' : ''}$${pUsd.toFixed(4)} (${pPct >= 0 ? '+' : ''}${pPct.toFixed(2)}%)</span>`);
+    }
+
+    textEl.innerHTML = parts.join('<span style="opacity:0.35;">•</span>');
+    banner.style.display = 'flex';
+}
+
+function clearChartTradeMarker() {
+    selectedChartTrade = null;
+    renderChartTradeBanner();
+    fetchHistoricalData(currentChartSymbol, currentChartInterval);
+}
+
+if (btnClearChartMarker) {
+    btnClearChartMarker.addEventListener('click', clearChartTradeMarker);
+}
+
+function openTradeOnChart(tradeCtx) {
+    if (!tradeCtx || !tradeCtx.symbol) return;
+    const sym = String(tradeCtx.symbol).toUpperCase();
+    selectedChartTrade = {
+        symbol: sym,
+        bot: tradeCtx.bot || 'classic',
+        entryPrice: parseFloat(tradeCtx.entryPrice || 0) || 0,
+        exitPrice: parseFloat(tradeCtx.exitPrice || 0) || 0,
+        slPrice: parseFloat(tradeCtx.slPrice || 0) || 0,
+        entryTimeMs: _parseUtcTimestampMs(tradeCtx.entryTime),
+        exitTimeMs: _parseUtcTimestampMs(tradeCtx.exitTime),
+        pnlUsd: tradeCtx.pnlUsd,
+        pnlPct: tradeCtx.pnlPct,
+        label: tradeCtx.label || ''
+    };
+
+    // Choose an interval so the trade entry/exit fits cleanly inside the 120-candle window
+    const refMs = selectedChartTrade.entryTimeMs || selectedChartTrade.exitTimeMs;
+    if (refMs) {
+        const ageHours = Math.max(0, (Date.now() - refMs) / 3600000);
+        if (ageHours <= 8) currentChartInterval = '5m';
+        else if (ageHours <= 24) currentChartInterval = '15m';
+        else if (ageHours <= 100) currentChartInterval = '1h';
+        else currentChartInterval = '4h';
+        if (chartIntervalSelect) chartIntervalSelect.value = currentChartInterval;
+    }
+
+    currentChartSymbol = sym;
+    if (chartSymbolSearch) chartSymbolSearch.value = sym;
+
+    renderChartTradeBanner();
+    switchTab('tab-market');
+    fetchHistoricalData(currentChartSymbol, currentChartInterval);
+}
+window.openTradeOnChart = openTradeOnChart;
 
 // Fetch historical price klines
 async function fetchHistoricalData(symbol, interval) {
@@ -1254,6 +1394,91 @@ function renderHistoricalChart(data, type) {
         colors: ['#8b5cf6', '#3b82f6', '#10b981', '#ef4444']
     };
 
+    // Overlay Entry / Exit / Stop-Loss annotations when a trade is selected for this symbol
+    if (selectedChartTrade && selectedChartTrade.symbol === currentChartSymbol && data && data.length > 0) {
+        const t = selectedChartTrade;
+        const yaxisAnn = [];
+        const pointsAnn = [];
+        const minTime = Number(data[0].time);
+        const maxTime = Number(data[data.length - 1].time);
+
+        if (t.entryPrice > 0) {
+            yaxisAnn.push({
+                y: t.entryPrice,
+                borderColor: '#10b981',
+                strokeDashArray: 4,
+                borderWidth: 2,
+                label: {
+                    borderColor: '#10b981',
+                    style: { color: '#ffffff', background: '#059669', fontSize: '11px', fontWeight: 700, padding: { left: 6, right: 6, top: 2, bottom: 2 } },
+                    text: `🟢 ENTRADA ${_formatChartPrice(t.entryPrice)}`
+                }
+            });
+            if (t.entryTimeMs && t.entryTimeMs >= minTime && t.entryTimeMs <= maxTime) {
+                pointsAnn.push({
+                    x: t.entryTimeMs,
+                    y: t.entryPrice,
+                    marker: { size: 7, fillColor: '#10b981', strokeColor: '#ffffff', strokeWidth: 2 },
+                    label: {
+                        borderColor: '#10b981',
+                        offsetY: -10,
+                        style: { color: '#ffffff', background: '#059669', fontSize: '11px', fontWeight: 700 },
+                        text: `▲ ENTRADA ${_formatChartPrice(t.entryPrice)}`
+                    }
+                });
+            }
+        }
+
+        if (t.exitPrice > 0) {
+            const isWin = t.entryPrice > 0 ? t.exitPrice >= t.entryPrice : true;
+            const exitBg = isWin ? '#2563eb' : '#dc2626';
+            const exitBorder = isWin ? '#60a5fa' : '#f87171';
+            yaxisAnn.push({
+                y: t.exitPrice,
+                borderColor: exitBorder,
+                strokeDashArray: 4,
+                borderWidth: 2,
+                label: {
+                    borderColor: exitBorder,
+                    position: 'left',
+                    style: { color: '#ffffff', background: exitBg, fontSize: '11px', fontWeight: 700, padding: { left: 6, right: 6, top: 2, bottom: 2 } },
+                    text: `🏁 SALIDA ${_formatChartPrice(t.exitPrice)}`
+                }
+            });
+            if (t.exitTimeMs && t.exitTimeMs >= minTime && t.exitTimeMs <= maxTime) {
+                pointsAnn.push({
+                    x: t.exitTimeMs,
+                    y: t.exitPrice,
+                    marker: { size: 7, fillColor: exitBorder, strokeColor: '#ffffff', strokeWidth: 2 },
+                    label: {
+                        borderColor: exitBorder,
+                        offsetY: 22,
+                        style: { color: '#ffffff', background: exitBg, fontSize: '11px', fontWeight: 700 },
+                        text: `▼ SALIDA ${_formatChartPrice(t.exitPrice)}`
+                    }
+                });
+            }
+        }
+
+        if (t.slPrice > 0) {
+            yaxisAnn.push({
+                y: t.slPrice,
+                borderColor: '#ef4444',
+                strokeDashArray: 3,
+                borderWidth: 1.5,
+                label: {
+                    borderColor: '#ef4444',
+                    position: 'left',
+                    style: { color: '#ffffff', background: '#b91c1c', fontSize: '11px', fontWeight: 700, padding: { left: 6, right: 6, top: 2, bottom: 2 } },
+                    text: `🛑 STOP LOSS ${_formatChartPrice(t.slPrice)}`
+                }
+            });
+        }
+
+        options.annotations = { yaxis: yaxisAnn, points: pointsAnn };
+    }
+    renderChartTradeBanner();
+
     if (chartInstance) {
         chartInstance.destroy(); // Clear existing instance to prevent merging bugs
     }
@@ -1266,6 +1491,9 @@ chartSymbolSearch.addEventListener('keypress', (e) => {
     if (e.key === 'Enter') {
         const symbol = chartSymbolSearch.value.trim().toUpperCase();
         if (symbol) {
+            if (selectedChartTrade && selectedChartTrade.symbol !== symbol) {
+                selectedChartTrade = null;
+            }
             currentChartSymbol = symbol;
             fetchHistoricalData(currentChartSymbol, currentChartInterval);
         }
@@ -1364,11 +1592,32 @@ function renderActivePositions(activePositions, data) {
                         ${sign}$${pnlUsd.toFixed(2)} (${sign}${pnlPct.toFixed(2)}%)
                     </div>
                 </div>
+                <button class="btn btn-secondary btn-view-pos-chart" style="padding: 0.4rem 0.7rem; font-size: 0.78rem;" title="Ver punto de entrada y SL en la gráfica">
+                    📈 Gráfica
+                </button>
                 <button class="btn-sell-market" title="Vender posición inmediatamente a precio de mercado" onclick="event.stopPropagation(); triggerSellPosition('${sym}', ${pos.quantity}, ${pos.current_price}, ${pnlUsd});">
                     ⚡ Vender
                 </button>
             </div>
         `;
+        const posChartBtn = card.querySelector('.btn-view-pos-chart');
+        if (posChartBtn) {
+            posChartBtn.addEventListener('click', (ev) => {
+                ev.stopPropagation();
+                openTradeOnChart({
+                    symbol: sym,
+                    bot: pos.bot || 'classic',
+                    entryPrice: pos.entry_price,
+                    exitPrice: 0,
+                    slPrice: pos.sl_price,
+                    entryTime: pos.entry_time,
+                    exitTime: null,
+                    pnlUsd: pnlUsd,
+                    pnlPct: pnlPct,
+                    label: 'Posición Abierta'
+                });
+            });
+        }
         listEl.appendChild(card);
     });
 }
