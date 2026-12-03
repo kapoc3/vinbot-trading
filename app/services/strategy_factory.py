@@ -175,6 +175,32 @@ class DynamicStrategyProxy:
         signal = strategy_manager.get_strategy(symbol).analyze(symbol)
         ai_triggered = False
 
+        # 2.0 Pending Bounce Memory (3-candle turn confirmation):
+        # If Bounce Confirmation deferred an oversold BUY on a falling red candle,
+        # restore the BUY signal on the first green turn candle within the next 3 bars.
+        if not hasattr(self, "pending_bounce_setups"):
+            self.pending_bounce_setups = {}
+        if signal is None and symbol in self.pending_bounce_setups:
+            pb = self.pending_bounce_setups[symbol]
+            pb["bars_left"] = int(pb.get("bars_left", 0)) - 1
+            s_data_pb = get_symbol_data(symbol)
+            if s_data_pb and len(s_data_pb.closes) >= 2:
+                c_now_pb = float(s_data_pb.closes[-1])
+                c_prev_pb = float(s_data_pb.closes[-2])
+                rsi_pb = s_data_pb.get_rsi()
+                max_rsi_pb = float(getattr(settings, "MAX_ENTRY_RSI", 40.0))
+                if c_now_pb > c_prev_pb and (rsi_pb is None or rsi_pb <= max_rsi_pb):
+                    self.pending_bounce_setups.pop(symbol, None)
+                    signal = "BUY"
+                    logger.info(
+                        f"BOUNCE MEMORY | {symbol} green turn confirmed ({c_prev_pb:.4f} -> {c_now_pb:.4f}, "
+                        f"RSI {rsi_pb:.2f}) after oversold dip! Restoring BUY signal."
+                    )
+                elif pb["bars_left"] <= 0:
+                    self.pending_bounce_setups.pop(symbol, None)
+            elif pb["bars_left"] <= 0:
+                self.pending_bounce_setups.pop(symbol, None)
+
         # 2.1 Let Winners Run & Fee Floor Guard for Technical Strategy SELL Signals
         if signal == "SELL":
             symbol_data = get_symbol_data(symbol)
@@ -294,9 +320,17 @@ class DynamicStrategyProxy:
                 if c_now < c_prev and c_range > 0:
                     close_pos = (c_now - l_now) / c_range
                     if close_pos < 0.35:
+                        if not hasattr(self, "pending_bounce_setups"):
+                            self.pending_bounce_setups = {}
+                        self.pending_bounce_setups[symbol] = {
+                            "bars_left": 3,
+                            "low_price": l_now,
+                            "rsi": cur_rsi,
+                        }
                         logger.info(
                             f"VETO | {symbol} BUY vetoed: Bounce Confirmation blocked free-falling candle "
-                            f"(closed in bottom {close_pos * 100:.0f}% of range at RSI {cur_rsi:.2f}). Waiting for turn/absorption."
+                            f"(closed in bottom {close_pos * 100:.0f}% of range at RSI {cur_rsi:.2f}). "
+                            f"Armed 3-bar Bounce Memory waiting for green turn."
                         )
                         return None
 
