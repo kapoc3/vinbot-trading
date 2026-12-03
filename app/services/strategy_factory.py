@@ -341,7 +341,23 @@ class DynamicStrategyProxy:
             
             if btc_ema is not None and current_btc_price < btc_ema:
                 rebound_allowed = False
-                if getattr(settings, "ENABLE_OVERSOLD_REBOUND_EXCEPTION", True):
+
+                # 4.1 Post-SL Recovery Mode: after a Stop Loss, wait for 3 consecutive rising candles
+                # (higher closes + higher lows) before entering with ultra-tight SL (-0.30% -> Entry BE -> BE+Fees)
+                if getattr(settings, "ENABLE_POST_SL_RECOVERY", True) and risk_manager.can_attempt_post_sl_recovery(symbol):
+                    sym_data = get_symbol_data(symbol)
+                    if sym_data and len(sym_data.closes) >= 3 and len(sym_data.lows) >= 2:
+                        c1, c2, c3 = float(sym_data.closes[-1]), float(sym_data.closes[-2]), float(sym_data.closes[-3])
+                        l1, l2 = float(sym_data.lows[-1]), float(sym_data.lows[-2])
+                        if c1 > c2 > c3 and l1 > l2:
+                            rebound_allowed = True
+                            risk_manager.mark_pending_recovery_entry(symbol)
+                            logger.info(
+                                f"POST-SL RECOVERY | {symbol} BUY allowed below {benchmark} EMA{settings.BTC_DIRECTION_EMA}: "
+                                f"3 consecutive rising candles confirmed ({c3:.4f} -> {c2:.4f} -> {c1:.4f}, higher low {l2:.4f} -> {l1:.4f})"
+                            )
+
+                if not rebound_allowed and getattr(settings, "ENABLE_OVERSOLD_REBOUND_EXCEPTION", False):
                     sym_data = get_symbol_data(symbol)
                     sym_rsi = sym_data.get_rsi()
                     bb = sym_data.get_bollinger_bands()

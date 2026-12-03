@@ -27,6 +27,8 @@ class RiskManager:
         self.trailing_tp_state: Dict[str, Dict[str, Any]] = {}
         # Time exit cooldown: {symbol: datetime}
         self.time_exit_cooldowns: Dict[str, datetime] = {}
+        # Post-SL Recovery state per symbol: {symbol: {active, attempts, next_allowed_at, reference_high, pending_entry}}
+        self.post_sl_recovery: Dict[str, Dict[str, Any]] = {}
 
     async def load_initial_state(self, symbols: List[str]):
         """Load entry prices and daily loss status from persistence."""
@@ -84,16 +86,38 @@ class RiskManager:
                 dedup_key=f"daily_reset:{self.last_reset_date}",
             )
 
-    async def set_entry_price(self, symbol: str, price: float, quantity: float = 0.0):
-        """Update and persist the entry price and initial quantity for a symbol."""
+    async def set_entry_price(
+        self,
+        symbol: str,
+        price: float,
+        quantity: float = 0.0,
+        is_recovery: bool = False,
+        reference_high: float = 0.0,
+    ):
+        """Update and persist the entry price, SL (ultra-tight if post-SL recovery), and reference high."""
         self.entry_prices[symbol] = float(price)
+        sl_pct = (
+            float(getattr(settings, "POST_SL_RECOVERY_SL_PCT", 0.30))
+            if is_recovery
+            else float(settings.STOP_LOSS_PCT)
+        )
         self.position_data[symbol] = {
             "initial_qty": float(quantity),
             "current_qty": float(quantity),
             "tp_hits": 0,
-            "sl_price": float(price * (1 - settings.STOP_LOSS_PCT / 100.0)),
+            "sl_price": float(price * (1.0 - sl_pct / 100.0)),
+            "is_recovery": bool(is_recovery),
+            "entry_be_locked": False,
+            "early_be_locked": False,
+            "reference_high": float(reference_high or 0.0),
             "entry_time": datetime.now(timezone.utc)
         }
+        if is_recovery:
+            logger.info(
+                f"RISK | 🎯 POST-SL RECOVERY ENTRY for {symbol} at {price:.4f}: "
+                f"ultra-tight SL={self.position_data[symbol]['sl_price']:.4f} (-{sl_pct:.2f}%), "
+                f"ref_high={reference_high:.4f}"
+            )
         # Initialize trailing TP state for this symbol
         self.trailing_tp_state[symbol] = {
             "highest_price": 0.0,
@@ -324,12 +348,69 @@ class RiskManager:
         """Check if trailing TP is enabled."""
         return settings.ENABLE_TRAILING_TP and symbol in self.entry_prices
 
+    def record_stop_loss(self, symbol: str, reference_high: float = 0.0):
+        """Activate Post-SL Recovery mode for symbol with cooldown and max attempts cap."""
+        if not getattr(settings, "ENABLE_POST_SL_RECOVERY", True):
+            return
+        prev = self.post_sl_recovery.get(symbol, {})
+        attempts = int(prev.get("attempts", 0))
+        cooldown_min = int(getattr(settings, "POST_SL_RECOVERY_COOLDOWN_MINUTES", 15))
+        next_allowed = datetime.now(timezone.utc) + timedelta(minutes=cooldown_min)
+        self.post_sl_recovery[symbol] = {
+            "active": True,
+            "attempts": attempts,
+            "next_allowed_at": next_allowed,
+            "reference_high": max(float(reference_high or 0.0), float(prev.get("reference_high", 0.0))),
+            "pending_entry": False,
+        }
+        logger.info(
+            f"RISK | 🔄 POST-SL RECOVERY ARMED for {symbol} (attempts={attempts}/"
+            f"{getattr(settings, 'POST_SL_RECOVERY_MAX_ATTEMPTS', 2)}, cooldown={cooldown_min}m, "
+            f"ref_high={self.post_sl_recovery[symbol]['reference_high']:.4f})"
+        )
+
+    def can_attempt_post_sl_recovery(self, symbol: str) -> bool:
+        """Return True if symbol is armed for Post-SL Recovery, cooldown passed, and attempts remain."""
+        if not getattr(settings, "ENABLE_POST_SL_RECOVERY", True):
+            return False
+        st = self.post_sl_recovery.get(symbol)
+        if not st or not st.get("active", False):
+            return False
+        max_att = int(getattr(settings, "POST_SL_RECOVERY_MAX_ATTEMPTS", 2))
+        if int(st.get("attempts", 0)) >= max_att:
+            return False
+        next_at = st.get("next_allowed_at")
+        if next_at and datetime.now(timezone.utc) < next_at:
+            return False
+        return True
+
+    def mark_pending_recovery_entry(self, symbol: str):
+        if symbol in self.post_sl_recovery:
+            self.post_sl_recovery[symbol]["pending_entry"] = True
+
+    def consume_pending_recovery_entry(self, symbol: str) -> tuple[bool, float]:
+        """Consume pending recovery flag on BUY execution; returns (is_recovery, reference_high)."""
+        st = self.post_sl_recovery.get(symbol)
+        if st and st.get("pending_entry", False):
+            st["pending_entry"] = False
+            st["attempts"] = int(st.get("attempts", 0)) + 1
+            cooldown_min = int(getattr(settings, "POST_SL_RECOVERY_COOLDOWN_MINUTES", 15))
+            st["next_allowed_at"] = datetime.now(timezone.utc) + timedelta(minutes=cooldown_min)
+            return True, float(st.get("reference_high", 0.0))
+        return False, 0.0
+
+    def clear_post_sl_recovery(self, symbol: str):
+        """Reset Post-SL Recovery state after a profitable exit or trend restoration."""
+        if symbol in self.post_sl_recovery:
+            self.post_sl_recovery.pop(symbol, None)
+            logger.info(f"RISK | ✅ POST-SL RECOVERY cleared for {symbol}.")
+
     async def check_early_breakeven(self, symbol: str, current_price: float) -> bool:
         """
-        Progressive Auto Break-Even strategy:
-        Once a trade moves into profit by EARLY_BE_ACTIVATION_PCT (default +0.55% gross),
-        immediately raise the Stop Loss to Break-Even + round-trip fees + micro-buffer,
-        eliminating downside risk while letting the trade run to TP1 / Trailing TP / Final TP.
+        Progressive Auto Break-Even & High-Watermark Fee-Free Shield:
+        1) For Post-SL Recovery trades: at +0.25% gross, immediately move SL to exact entry price (only fees at risk).
+        2) For ALL trades: once price gains +0.55% gross OR reaches/exceeds the recorded period high (reference_high)
+           above BE+Fees, immediately lock SL at Entry + Round-Trip Commissions (zero loss!).
         """
         if not getattr(settings, "ENABLE_EARLY_AUTO_BE", True):
             return False
@@ -343,22 +424,44 @@ class RiskManager:
             return False
 
         gross_pnl_pct = ((current_price - entry_price) / entry_price) * 100.0
-        activation_pct = float(getattr(settings, "EARLY_BE_ACTIVATION_PCT", 0.55))
-        if gross_pnl_pct < activation_pct:
-            return False
-
+        current_sl = float(pos_meta.get("sl_price", 0.0))
         buffer_pct = float(getattr(settings, "EARLY_BE_BUFFER_PCT", 0.05))
         be_factor = settings.ROUND_TRIP_FEE_FACTOR * (1.0 + (buffer_pct / 100.0))
         be_price = entry_price * be_factor
-        current_sl = float(pos_meta.get("sl_price", 0.0))
+
+        # Stage 1 (Post-SL Recovery): at +0.25%, move SL to exact entry price so worst case is commission only
+        if pos_meta.get("is_recovery", False) and not pos_meta.get("entry_be_locked", False):
+            rec_be_pct = float(getattr(settings, "POST_SL_RECOVERY_ENTRY_BE_PCT", 0.25))
+            if gross_pnl_pct >= rec_be_pct and entry_price > current_sl and current_price > entry_price:
+                pos_meta["sl_price"] = entry_price
+                pos_meta["entry_be_locked"] = True
+                await persistence.set_state(f"{symbol.lower()}_pos_meta", pos_meta)
+                logger.info(
+                    f"RISK | 🛡️ RECOVERY ENTRY-BE LOCKED for {symbol}: price {current_price:.4f} (+{gross_pnl_pct:.2f}%). "
+                    f"SL raised {current_sl:.4f} -> {entry_price:.4f} (Entry price locked; max risk = fees only)"
+                )
+                current_sl = entry_price
+
+        # Stage 2 (All trades): Lock Entry + Round-Trip Fees on +0.55% gain OR reaching recorded high-watermark
+        activation_pct = float(getattr(settings, "EARLY_BE_ACTIVATION_PCT", 0.55))
+        ref_high = float(pos_meta.get("reference_high", 0.0) or 0.0)
+        hit_recorded_high = ref_high > 0 and current_price >= ref_high and current_price > be_price
+
+        if gross_pnl_pct < activation_pct and not hit_recorded_high:
+            return False
 
         if be_price > current_sl and current_price > be_price:
             pos_meta["sl_price"] = be_price
             pos_meta["early_be_locked"] = True
             await persistence.set_state(f"{symbol.lower()}_pos_meta", pos_meta)
+            trigger_reason = (
+                f"reached recorded high {ref_high:.4f}"
+                if hit_recorded_high and gross_pnl_pct < activation_pct
+                else f"+{gross_pnl_pct:.2f}% >= +{activation_pct:.2f}%"
+            )
             logger.info(
-                f"RISK | 🔒 EARLY AUTO-BE LOCKED for {symbol}: price {current_price:.4f} (+{gross_pnl_pct:.2f}% >= +{activation_pct:.2f}%). "
-                f"SL raised {current_sl:.4f} -> {be_price:.4f} (Risk-Free Trade!)"
+                f"RISK | 🔒 EARLY AUTO-BE LOCKED for {symbol} ({trigger_reason}): price {current_price:.4f}. "
+                f"SL raised {current_sl:.4f} -> {be_price:.4f} (Entry + Fees locked — Risk-Free Trade!)"
             )
             return True
         return False

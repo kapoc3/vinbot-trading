@@ -57,9 +57,14 @@ class Settings(BaseSettings):
     # BTC Directional Filter
     ENABLE_BTC_DIRECTIONAL_FILTER: bool = True
     BTC_DIRECTION_EMA: int = 200
-    ENABLE_OVERSOLD_REBOUND_EXCEPTION: bool = True  # Allow reduced-size (0.7x) counter-trend bounce entries at extreme oversold floors
-    OVERSOLD_REBOUND_RSI: float = 26.0  # Max RSI required to trigger counter-trend rebound below BTC EMA200
-    OVERSOLD_REBOUND_MAX_EMA_DIST_PCT: float = 2.5  # Max % below BTC EMA200 (blocks entries during violent crashes)
+    ENABLE_OVERSOLD_REBOUND_EXCEPTION: bool = False  # Disabled: counter-trend knife-catching caused overnight SL losses
+    OVERSOLD_REBOUND_RSI: float = 26.0
+    OVERSOLD_REBOUND_MAX_EMA_DIST_PCT: float = 2.5
+    ENABLE_POST_SL_RECOVERY: bool = True  # After a SL, wait for 3 consecutive rising candles then enter with ultra-tight SL -> Entry BE -> BE+Fees
+    POST_SL_RECOVERY_SL_PCT: float = 0.30  # Ultra-tight initial SL (-0.30%) on post-SL recovery entry
+    POST_SL_RECOVERY_ENTRY_BE_PCT: float = 0.25  # Move SL to exact entry price (0.00%) once recovery trade gains +0.25%
+    POST_SL_RECOVERY_MAX_ATTEMPTS: int = 2  # Max recovery attempts per symbol before waiting for BTC > EMA200
+    POST_SL_RECOVERY_COOLDOWN_MINUTES: int = 15  # Cooldown between post-SL recovery attempts
     ENABLE_MACRO_SL_TIGHTENING: bool = True  # Tighten SL on losing positions if BTC breaks below EMA200
     MACRO_BREAKDOWN_PCT: float = 0.35  # % below BTC EMA200 for 2 consecutive candles to confirm breakdown
     MACRO_TIGHTENED_SL_PCT: float = 0.90  # Tightened SL % (replaces -1.5% only during confirmed BTC breakdown)

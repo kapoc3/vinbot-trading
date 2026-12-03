@@ -147,6 +147,12 @@ async def dummy_strategy_callback(data: Dict[str, Any]):
             else:
                 await rsi_strategy.update_position(symbol, False)
                 await risk_manager.clear_entry_price(symbol)
+                if risk_signal == "STOP_LOSS" and net_pnl < 0:
+                    s_data_sl = get_symbol_data(symbol)
+                    ref_hi = max(list(s_data_sl.highs)[-60:]) if (s_data_sl and s_data_sl.highs) else max(entry_p, close_price)
+                    risk_manager.record_stop_loss(symbol, reference_high=float(ref_hi))
+                elif net_pnl > 0:
+                    risk_manager.clear_post_sl_recovery(symbol)
                 logger.info(
                     f"RISK | Exit Order Successful: {order.get('orderId')} "
                     f"(Net: ${net_pnl:.4f}, Gross: ${gross_pnl:.4f}, Fee: ${total_fees:.4f})"
@@ -376,7 +382,17 @@ async def dummy_strategy_callback(data: Dict[str, Any]):
                         # Binance filled price
                         entry_p = _extract_order_fill_price(order, close_price)
                         exec_qty = float(order.get("executedQty", quantity))
-                        await risk_manager.set_entry_price(symbol, entry_p, exec_qty)
+                        is_rec, rec_high = risk_manager.consume_pending_recovery_entry(symbol)
+                        s_data_buy = get_symbol_data(symbol)
+                        recent_high = max(list(s_data_buy.highs)[-60:]) if (s_data_buy and s_data_buy.highs) else 0.0
+                        ref_high_final = max(float(rec_high or 0.0), float(recent_high or 0.0))
+                        await risk_manager.set_entry_price(
+                            symbol,
+                            entry_p,
+                            exec_qty,
+                            is_recovery=is_rec,
+                            reference_high=ref_high_final,
+                        )
 
                         # Save signal strength for exit strategy
                         if rsi is not None:
