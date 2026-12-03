@@ -296,7 +296,10 @@ class DynamicStrategyProxy:
         if signal == "BUY":
             symbol_data = get_symbol_data(symbol)
             cur_rsi = symbol_data.get_rsi()
-            max_entry_rsi = float(getattr(settings, "MAX_ENTRY_RSI", 40.0))
+            active_strat_name_entry = strategy_manager.get_strategy(symbol).__class__.__name__
+            base_max_rsi = float(getattr(settings, "MAX_ENTRY_RSI", 40.0))
+            # Trend-following MACD crossovers naturally occur at RSI 42-54; allow up to 54 for MacdMaCrossStrategy
+            max_entry_rsi = max(base_max_rsi, 54.0) if active_strat_name_entry == "MacdMaCrossStrategy" else base_max_rsi
             if cur_rsi is not None and max_entry_rsi > 0 and cur_rsi > max_entry_rsi:
                 logger.info(
                     f"VETO | {symbol} BUY vetoed: Entry RSI {cur_rsi:.2f} > MAX_ENTRY_RSI ({max_entry_rsi:.1f}) "

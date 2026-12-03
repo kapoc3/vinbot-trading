@@ -28,14 +28,17 @@ class MarketScanner:
     def calculate_momentum_score(
         price_change_pct: float,
         quote_volume: float,
-        trades_count: int = 0
+        trades_count: int = 0,
+        intraday_range_pct: float = 0.0,
     ) -> float:
         """
-        Momentum score combining price velocity (60%) and liquidity depth (40%).
-        Liquidity is normalized against a $50M USD volume benchmark.
+        Momentum & tradable volatility score combining price velocity (40%),
+        intraday oscillation range (25%), and liquidity depth (35%).
+        Allows discovering active rebound candidates even during flat/red 24h markets.
         """
-        volume_factor = min(1.0, max(0.0, quote_volume / 50_000_000.0))
-        score = (price_change_pct * 0.6) + (volume_factor * 40.0)
+        volume_factor = min(1.0, max(0.0, quote_volume / 30_000_000.0))
+        range_component = min(15.0, max(0.0, intraday_range_pct)) * 1.5
+        score = (price_change_pct * 0.4) + range_component + (volume_factor * 35.0)
         return round(score, 4)
 
     def _get_excluded_symbols(self) -> Set[str]:
@@ -89,15 +92,19 @@ class MarketScanner:
                 quote_vol = float(t.get("quoteVolume", 0.0))
                 price_change = float(t.get("priceChangePercent", 0.0))
                 last_price = float(t.get("lastPrice", 0.0))
+                high_price = float(t.get("highPrice", 0.0))
+                low_price = float(t.get("lowPrice", 0.0))
                 trades_cnt = int(t.get("count", 0))
             except (ValueError, TypeError):
                 continue
 
-            # Must meet minimum volume threshold and have positive momentum
-            if quote_vol < min_vol or price_change <= 0.0:
+            intraday_range_pct = ((high_price - low_price) / low_price * 100.0) if (low_price > 0 and high_price > low_price) else 0.0
+
+            # Must meet minimum volume threshold, avoid crashing coins (<-3%), and have >=1.5% tradable intraday range
+            if quote_vol < min_vol or price_change < -3.0 or intraday_range_pct < 1.5:
                 continue
 
-            score = self.calculate_momentum_score(price_change, quote_vol, trades_cnt)
+            score = self.calculate_momentum_score(price_change, quote_vol, trades_cnt, intraday_range_pct)
             candidates.append({
                 "symbol": symbol,
                 "base_asset": base_asset,

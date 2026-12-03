@@ -572,12 +572,16 @@ async def auto_train_symbol_model(symbol: str):
                 X_samples.append(feats)
                 y_labels.append(lbl)
 
-            if fb_X and fb_y:
-                X_samples.extend(fb_X)
-                y_labels.extend(fb_y)
-
             if len(X_samples) >= 80:
-                return len(X_samples), train_model(X_samples, y_labels, symbol, settings.ML_MODEL_PATH)
+                return len(X_samples), train_model(
+                    X_samples,
+                    y_labels,
+                    symbol,
+                    settings.ML_MODEL_PATH,
+                    embargo_bars=max(10, horizon),
+                    feedback_X=fb_X,
+                    feedback_y=fb_y,
+                )
             return len(X_samples), None
 
         n_samples, trained = await asyncio.to_thread(_prepare_and_train)
@@ -755,18 +759,22 @@ async def background_market_scanner_task():
                 window_size=settings.SCANNER_WINDOW_SIZE,
             )
 
-            # Benchmark symbol (e.g. BTCUSDC) should remain tracked if filter enabled
+            # Preserve base configured TRADING_SYMBOLS + benchmark symbol so scanner adds hot altcoins without evicting base symbols
             benchmark_symbol = "BTCUSDC" if quote_asset == "USDC" else "BTCUSDT"
             effective_locked = list(locked_symbols)
+            for base_sym in configured_symbols:
+                if base_sym not in effective_locked:
+                    effective_locked.append(base_sym)
             if (settings.ENABLE_BTC_DIRECTIONAL_FILTER or settings.ENABLE_RELATIVE_STRENGTH_FILTER) and benchmark_symbol in active_trading_symbols:
                 if benchmark_symbol not in effective_locked:
                     effective_locked.append(benchmark_symbol)
 
+            max_total_symbols = len(configured_symbols) + settings.SCANNER_TOP_N + (1 if benchmark_symbol in effective_locked else 0)
             plan = market_scanner.filter_rotation_symbols(
                 current_symbols=list(active_trading_symbols),
                 scanned_candidates=top_candidates,
                 locked_symbols=effective_locked,
-                max_symbols=settings.SCANNER_TOP_N + (1 if benchmark_symbol in effective_locked else 0),
+                max_symbols=max_total_symbols,
             )
 
             to_add = plan["to_add"]

@@ -86,11 +86,11 @@ def ensemble_predict(
         else:
             return ml_signal, 0.9
 
-    # Case 3: ML and strategy disagree
+    # Case 3: ML and strategy disagree — NEVER invert signal direction (BUY->SELL or SELL->BUY)
     if ml_signal != strategy_signal:
         if ml_confidence > 0.7:
-            logger.info(f"ENSEMBLE | {symbol}: ML overrides strategy (conf: {ml_confidence:.2f})")
-            return ml_signal, 1.0
+            logger.info(f"ENSEMBLE VETO | {symbol}: ML strongly disagrees ({ml_signal} conf={ml_confidence:.2f}), vetoing {strategy_signal}")
+            return None, 0.0
 
         if ml_confidence < 0.5:
             logger.info(f"ENSEMBLE | {symbol}: Strategy overrides ML (conf: {ml_confidence:.2f})")

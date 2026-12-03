@@ -188,9 +188,15 @@ class RiskManager:
 
     def _get_tp_targets(self) -> List[tuple[float, float]]:
         """Parse PARTIAL_TP_LEVELS string into list of (pnl_pct, sell_pct_of_original)."""
+        raw = str(getattr(settings, "PARTIAL_TP_LEVELS", "") or "").strip()
+        if not raw:
+            return []
         try:
             levels = []
-            for part in settings.PARTIAL_TP_LEVELS.split(","):
+            for part in raw.split(","):
+                part = part.strip()
+                if not part or ":" not in part:
+                    continue
                 pnl, sell = part.split(":")
                 levels.append((float(pnl), float(sell) / 100.0))
             return sorted(levels) # Ensure ascending order
@@ -269,7 +275,22 @@ class RiskManager:
                 # Ensure we don't try to sell more than we have (safety)
                 current_qty = float(pos_meta.get("current_qty", 0.0))
                 sell_qty = min(sell_qty, current_qty)
-                
+                remaining_qty = max(0.0, current_qty - sell_qty)
+                remaining_notional = remaining_qty * current_price
+
+                # If selling ~100% or remainder would fall below Binance MIN_NOTIONAL ($5.50), promote to final TAKE_PROFIT
+                if sell_fraction >= 0.999 or remaining_qty <= 1e-8 or remaining_notional < 5.50:
+                    logger.info(
+                        f"RISK | FINAL TAKE PROFIT (via TP level {hit_count+1}) triggered for {symbol} at {current_price} "
+                        f"(Net: +{net_pnl_pct:.2f}%, Gross: +{gross_pnl_pct:.2f}%)"
+                    )
+                    return {
+                        "signal": "TAKE_PROFIT",
+                        "pnl": pnl_pct,
+                        "quantity": current_qty,
+                        "is_final": True,
+                    }
+
                 logger.info(
                     f"RISK | PARTIAL TP {hit_count+1} triggered for {symbol} at {current_price} "
                     f"(Net: +{net_pnl_pct:.2f}%, Gross: +{gross_pnl_pct:.2f}%)"
@@ -555,7 +576,8 @@ class RiskManager:
         pnl_pct = net_pnl_pct if settings.ACCOUNT_FOR_FEES_IN_TP else gross_pnl_pct
 
         if pnl_pct >= settings.TRAILING_TP_ACTIVATION_PCT:
-            atr_distance = (atr or (current_price * 0.01)) * settings.TRAILING_TP_ATR_MULTIPLIER
+            # Enforce minimum 0.45% trailing distance so 1m micro-ATR noise doesn't cut rallies prematurely
+            atr_distance = max((atr or (current_price * 0.006)) * settings.TRAILING_TP_ATR_MULTIPLIER, current_price * 0.0045)
             be_floor = self._get_fee_protected_floor(entry_price)
             trailing_level = max(current_price - atr_distance, be_floor)
 
@@ -581,7 +603,7 @@ class RiskManager:
 
         if current_price > state["highest_price"]:
             entry_price = self.entry_prices.get(symbol, 0.0)
-            atr_distance = (atr or (current_price * 0.01)) * settings.TRAILING_TP_ATR_MULTIPLIER
+            atr_distance = max((atr or (current_price * 0.006)) * settings.TRAILING_TP_ATR_MULTIPLIER, current_price * 0.0045)
             be_floor = self._get_fee_protected_floor(entry_price) if entry_price > 0 else 0.0
             new_trailing_level = max(state["trailing_level"], current_price - atr_distance, be_floor)
 

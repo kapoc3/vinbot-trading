@@ -75,8 +75,10 @@ class ModelTrainer:
         X: List[Dict[str, float]],
         y: List[str],
         symbol: str,
-        embargo_bars: int = 10,
-        n_splits: int = 5
+        embargo_bars: int = 18,
+        n_splits: int = 5,
+        feedback_X: Optional[List[Dict[str, float]]] = None,
+        feedback_y: Optional[List[str]] = None,
     ) -> Optional[Dict[str, Any]]:
         """Train an Ensemble (HistGradientBoosting + RandomForest) model without look-ahead bias or data leakage."""
         if not SKLEARN_AVAILABLE:
@@ -136,14 +138,23 @@ class ModelTrainer:
                 f"[splits={len(cv_scores)}, embargo={effective_gap}, samples={n_samples}]"
             )
 
-            # Fit final scaler and model on full historical window for live deployment
+            # Fit final scaler and model on full historical window + real-trade feedback (strictly after CV)
+            if feedback_X and feedback_y and len(feedback_X) == len(feedback_y):
+                fb_X_arr = np.array([[row.get(f, 0.0) for f in feature_names] for row in feedback_X], dtype=float)
+                fb_y_arr = np.array([label_map.get(lbl, 1) for lbl in feedback_y], dtype=int)
+                X_final = np.vstack([X_array, fb_X_arr])
+                y_final = np.concatenate([y_array, fb_y_arr])
+            else:
+                X_final = X_array
+                y_final = y_array
+
             scaler = StandardScaler()
-            X_scaled = scaler.fit_transform(X_array)
+            X_scaled = scaler.fit_transform(X_final)
 
-            model = self._build_model(n_samples, len(np.unique(y_array)))
-            model.fit(X_scaled, y_array)
+            model = self._build_model(len(X_final), len(np.unique(y_final)))
+            model.fit(X_scaled, y_final)
 
-            # Save model, scaler, and audit metadata
+            # Save model, scaler, and audit metadata atomically (prevents concurrent write corruption)
             model_data = {
                 "model": model,
                 "model_type": "VotingEnsemble(HistGB+RF)",
@@ -154,15 +165,18 @@ class ModelTrainer:
                 "cv_std": cv_std,
                 "cv_buy_precision": cv_buy_precision,
                 "embargo_bars": effective_gap,
-                "n_samples": n_samples,
+                "n_samples": len(X_final),
                 "trained_at": datetime.now(timezone.utc).isoformat()
             }
 
             model_file = os.path.join(self.model_path, f"{symbol}_model.pkl")
-            with open(model_file, "wb") as f:
+            import uuid
+            tmp_file = f"{model_file}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
+            with open(tmp_file, "wb") as f:
                 pickle.dump(model_data, f)
+            os.replace(tmp_file, model_file)
 
-            logger.info(f"Model saved to {model_file}")
+            logger.info(f"Model saved atomically to {model_file}")
             return model_data
 
         except Exception as e:
@@ -188,9 +202,19 @@ def train_model(
     X: List[Dict[str, float]],
     y: List[str],
     symbol: str,
-    model_path: str = "data/ml_models"
+    model_path: str = "data/ml_models",
+    embargo_bars: int = 18,
+    feedback_X: Optional[List[Dict[str, float]]] = None,
+    feedback_y: Optional[List[str]] = None,
 ) -> bool:
     """Convenience function to train and save model."""
     trainer = ModelTrainer(model_path)
-    result = trainer.train(X, y, symbol)
+    result = trainer.train(
+        X,
+        y,
+        symbol,
+        embargo_bars=embargo_bars,
+        feedback_X=feedback_X,
+        feedback_y=feedback_y,
+    )
     return result is not None
