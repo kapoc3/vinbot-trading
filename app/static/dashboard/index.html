@@ -372,6 +372,40 @@
                                     gráfico...</span>
                             </div>
                         </div>
+
+                        <!-- Módulo de Operación Manual (Compra / Venta directa en Binance) -->
+                        <div id="manual-trade-panel" style="margin-top: 1rem; padding: 0.95rem 1.1rem; border-radius: 12px; background: rgba(15, 23, 42, 0.6); border: 1px solid rgba(255,255,255,0.09); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 1rem;">
+                            <div style="display: flex; flex-direction: column; gap: 0.25rem; min-width: 210px;">
+                                <div style="display: flex; align-items: center; gap: 0.5rem;">
+                                    <span style="font-size: 1rem;">⚡</span>
+                                    <strong style="color: #ffffff; font-size: 0.92rem;">Trading Manual: <span id="manual-trade-symbol" style="color: #60a5fa;">BTCUSDC</span></strong>
+                                </div>
+                                <div style="font-size: 0.76rem; color: var(--text-secondary);">
+                                    Libre: <strong id="manual-trade-usdc-avail" style="color: #34d399;">$0.00 USDC</strong> •
+                                    En cartera: <strong id="manual-trade-base-avail" style="color: #e2e8f0;">0</strong>
+                                </div>
+                            </div>
+
+                            <div style="display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap;">
+                                <div style="display: flex; align-items: center; gap: 0.3rem; background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.12); border-radius: 8px; padding: 0.2rem 0.5rem;">
+                                    <span style="font-size: 0.78rem; color: var(--text-secondary);">$</span>
+                                    <input type="number" id="manual-buy-amount" value="15" min="6" step="1" style="width: 68px; background: transparent; border: none; color: #ffffff; font-weight: 700; font-size: 0.88rem; outline: none;" title="Monto en USDC a comprar">
+                                    <span style="font-size: 0.72rem; color: var(--text-secondary);">USDC</span>
+                                </div>
+                                <div style="display: flex; gap: 0.25rem;">
+                                    <button type="button" class="btn btn-secondary manual-amt-preset" data-amt="11" style="padding: 0.25rem 0.45rem; font-size: 0.72rem;">$11</button>
+                                    <button type="button" class="btn btn-secondary manual-amt-preset" data-amt="15" style="padding: 0.25rem 0.45rem; font-size: 0.72rem;">$15</button>
+                                    <button type="button" class="btn btn-secondary manual-amt-preset" data-amt="25" style="padding: 0.25rem 0.45rem; font-size: 0.72rem;">$25</button>
+                                    <button type="button" class="btn btn-secondary manual-amt-preset" data-amt="35" style="padding: 0.25rem 0.45rem; font-size: 0.72rem;">$35</button>
+                                </div>
+                                <button type="button" id="btn-manual-buy" class="btn" style="background: linear-gradient(135deg, #059669, #10b981); color: #ffffff; font-weight: 700; padding: 0.45rem 0.95rem; font-size: 0.82rem; border: none; border-radius: 8px; cursor: pointer;">
+                                    🟢 Comprar
+                                </button>
+                                <button type="button" id="btn-manual-sell" class="btn" style="background: linear-gradient(135deg, #b91c1c, #ef4444); color: #ffffff; font-weight: 700; padding: 0.45rem 0.95rem; font-size: 0.82rem; border: none; border-radius: 8px; cursor: pointer;">
+                                    🔴 Vender 100%
+                                </button>
+                            </div>
+                        </div>
                     </section>
 
                     <!-- Últimas 10 Operaciones para Inspección Directa en Gráfica -->
@@ -968,7 +1002,7 @@
     <!-- Floating Notification Container -->
     <div class="toast-container" id="toast-container"></div>
 
-    <script src="app.js?v=19"></script>
+    <script src="app.js?v=20"></script>
 </body>
 
 </html>

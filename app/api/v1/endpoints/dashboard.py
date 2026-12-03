@@ -32,6 +32,10 @@ class LoginRequest(BaseModel):
 class SellPositionRequest(BaseModel):
     symbol: str
 
+class ManualBuyRequest(BaseModel):
+    symbol: str
+    amount_usd: float
+
 class AIChatRequest(BaseModel):
     message: str
     history: Optional[List[Dict[str, str]]] = None
@@ -1177,6 +1181,106 @@ def _extract_fill_price(order: Dict[str, Any], fallback: float) -> float:
         except (ValueError, TypeError):
             pass
     return float(fallback)
+
+
+@router.post("/position/buy")
+async def buy_position(payload: ManualBuyRequest, username: str = Depends(verify_session)):
+    """Manually execute a market BUY order from the Chart module and register it under RiskManager protection."""
+    symbol = payload.symbol.strip().upper()
+    amount_usd = float(payload.amount_usd or 0.0)
+
+    if not symbol or len(symbol) < 5:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Símbolo inválido.")
+    if amount_usd < 6.0:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="El monto mínimo para compra manual es $6.00 USD (por encima del MIN_NOTIONAL de Binance)."
+        )
+
+    quote_asset = "USDC" if symbol.endswith("USDC") else ("USDT" if symbol.endswith("USDT") else "USDC")
+
+    try:
+        # 1. Verify available quote balance on Binance
+        quote_bal = await binance_client.get_asset_balance(quote_asset)
+        free_quote = float(quote_bal.get("free", 0.0))
+        if free_quote < amount_usd:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Saldo insuficiente en {quote_asset}: disponible ${free_quote:.2f}, solicitado ${amount_usd:.2f}."
+            )
+
+        # 2. Fetch live ticker price & Binance LOT_SIZE rules
+        ticker = await binance_client.request("GET", "/api/v3/ticker/price", params={"symbol": symbol}, signed=False)
+        live_price = float(ticker.get("price", 0.0)) if isinstance(ticker, dict) else 0.0
+        if live_price <= 0:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"No se pudo obtener el precio actual de {symbol} en Binance."
+            )
+
+        lot_info = await binance_client.get_exchange_info(symbol)
+        step_size = float(lot_info.get("stepSize", 0.000001))
+        min_qty = float(lot_info.get("minQty", 0.0))
+        raw_qty = amount_usd / live_price
+        rounded_qty_str = binance_client.round_step(raw_qty, step_size)
+        quantity = float(rounded_qty_str)
+
+        if quantity <= 0 or (min_qty > 0 and quantity < min_qty) or (quantity * live_price) < 5.0:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"La cantidad calculada ({quantity}) no cumple el mínimo de Binance para {symbol}."
+            )
+
+        # 3. Execute market BUY order
+        order = await trading_engine.place_market_order(
+            symbol=symbol,
+            side="BUY",
+            quantity=quantity,
+            rsi=None,
+            current_price=live_price,
+            notify=True,
+        )
+
+        exec_price = _extract_fill_price(order, live_price)
+        exec_qty = float(order.get("executedQty", quantity))
+
+        # 4. Register position in RiskManager so Auto-BE, TP1, Trailing TP & SL protect it automatically
+        await risk_manager.set_entry_price(symbol, exec_price, exec_qty)
+        await current_strategy.update_position(symbol, True)
+
+        # Invalidate dashboard cache so UI refreshes immediately
+        _cache["timestamp"] = 0
+
+        sl_p = float(risk_manager.position_data.get(symbol, {}).get("sl_price", 0.0))
+        fee_factor = float(getattr(settings, "ROUND_TRIP_FEE_FACTOR", 1.001501))
+        tp_final_pct = float(getattr(settings, "TAKE_PROFIT_PCT", 1.8))
+        tp_final_p = round(exec_price * fee_factor * (1.0 + tp_final_pct / 100.0), 4)
+
+        logger.info(
+            f"DASHBOARD | Manual BUY executed by '{username}': {exec_qty} {symbol} @ ${exec_price:.4f} "
+            f"(~${exec_price * exec_qty:.2f} {quote_asset}, SL=${sl_p:.4f}, TP=${tp_final_p:.4f})"
+        )
+        return {
+            "status": "success",
+            "order_id": order.get("orderId"),
+            "symbol": symbol,
+            "side": "BUY",
+            "price": round(exec_price, 6),
+            "quantity": exec_qty,
+            "value_usd": round(exec_price * exec_qty, 2),
+            "sl_price": round(sl_p, 4),
+            "tp_final_price": tp_final_p,
+            "tp_final_pct": tp_final_pct,
+            "message": f"Compra manual ejecutada: {exec_qty} {symbol} a ${exec_price:.4f}",
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"DASHBOARD | Manual BUY error for {symbol}: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Error ejecutando compra manual en Binance: {e}"
+        )
 
 
 @router.post("/position/sell")

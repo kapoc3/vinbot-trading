@@ -288,6 +288,7 @@ function updateUI(data) {
     renderClosedCycles(data.closed_cycles || []);
     renderMarketRecentOps(data.closed_cycles || [], data.recent_trades || [], data.active_positions || {});
     renderChartBotSymbolSelector(data.capital_distribution || null);
+    updateManualTradePanel();
 }
 
 function renderWalletPortfolio(wallet) {
@@ -1258,6 +1259,7 @@ function selectChartBotSymbol(sym) {
     currentChartSymbol = clean;
     if (chartSymbolSearch) chartSymbolSearch.value = '';
     updateChartActiveSymbolUI();
+    updateManualTradePanel();
     renderChartTradeBanner();
     renderMarketRecentOps();
     fetchHistoricalData(currentChartSymbol, currentChartInterval);
@@ -1326,6 +1328,125 @@ function renderChartBotSymbolSelector(dist) {
     }
 
     updateChartActiveSymbolUI();
+}
+
+function updateManualTradePanel() {
+    const symEl = document.getElementById('manual-trade-symbol');
+    const usdcEl = document.getElementById('manual-trade-usdc-avail');
+    const baseEl = document.getElementById('manual-trade-base-avail');
+    if (!symEl) return;
+
+    const clean = String(currentChartSymbol || 'BTCUSDC').toUpperCase();
+    symEl.textContent = clean;
+
+    const quoteAsset = clean.endsWith('USDT') ? 'USDT' : 'USDC';
+    const baseAsset = clean.replace(/USDC$|USDT$/, '');
+    const assets = (lastDashboardData && lastDashboardData.wallet && lastDashboardData.wallet.assets) || [];
+
+    const quoteObj = assets.find(a => String(a.asset || '').toUpperCase() === quoteAsset);
+    const quoteFree = quoteObj ? parseFloat(quoteObj.free || quoteObj.total || 0) : 0;
+    if (usdcEl) usdcEl.textContent = `$${quoteFree.toFixed(2)} ${quoteAsset}`;
+
+    const baseObj = assets.find(a => String(a.asset || '').toUpperCase() === baseAsset);
+    const livePos = lastMarketActivePositions && lastMarketActivePositions[clean];
+    const baseQty = livePos ? parseFloat(livePos.quantity || 0) : (baseObj ? parseFloat(baseObj.free || 0) : 0);
+    const baseUsd = livePos ? parseFloat(livePos.value_usd || 0) : (baseObj ? parseFloat(baseObj.value_usd || 0) : 0);
+    if (baseEl) {
+        baseEl.textContent = baseQty > 0
+            ? `${baseQty.toFixed(baseQty >= 1 ? 4 : 6)} ${baseAsset} ($${baseUsd.toFixed(2)})`
+            : `0 ${baseAsset}`;
+    }
+}
+
+document.querySelectorAll('.manual-amt-preset').forEach(btn => {
+    btn.addEventListener('click', () => {
+        const amtInput = document.getElementById('manual-buy-amount');
+        if (amtInput) amtInput.value = btn.dataset.amt || '15';
+    });
+});
+
+const btnManualBuy = document.getElementById('btn-manual-buy');
+if (btnManualBuy) {
+    btnManualBuy.addEventListener('click', async () => {
+        const sym = String(currentChartSymbol || 'BTCUSDC').toUpperCase();
+        const amtInput = document.getElementById('manual-buy-amount');
+        const amountUsd = parseFloat(amtInput ? amtInput.value : '15') || 0;
+        if (amountUsd < 6) {
+            alert('El monto mínimo de compra es $6.00 USDC.');
+            return;
+        }
+        if (!confirm(`🟢 ¿Confirmas COMPRAR $${amountUsd.toFixed(2)} de ${sym} a precio de mercado?\n\nLa posición quedará protegida automáticamente con Stop Loss (-1.5%), Auto Break-Even (+0.55%) y Take Profit.`)) {
+            return;
+        }
+        btnManualBuy.disabled = true;
+        btnManualBuy.textContent = '⏳ Comprando...';
+        try {
+            const resp = await fetch('/api/v1/dashboard/position/buy', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ symbol: sym, amount_usd: amountUsd })
+            });
+            const res = await resp.json();
+            if (!resp.ok) {
+                alert(`❌ Error en compra: ${res.detail || 'No se pudo ejecutar la orden.'}`);
+            } else {
+                showToast('🟢 Compra Manual Ejecutada', `${res.quantity} ${res.symbol} a $${res.price} (~$${res.value_usd})`);
+                openTradeOnChart({
+                    symbol: res.symbol,
+                    bot: 'classic',
+                    entryPrice: res.price,
+                    exitPrice: 0,
+                    slPrice: res.sl_price,
+                    tpFinalPrice: res.tp_final_price,
+                    tpFinalPct: res.tp_final_pct,
+                    entryTime: new Date().toISOString(),
+                    pnlUsd: 0,
+                    pnlPct: 0,
+                    label: `Compra Manual #${res.order_id}`
+                });
+                fetchMetrics();
+            }
+        } catch (err) {
+            alert(`❌ Error de red: ${err.message}`);
+        } finally {
+            btnManualBuy.disabled = false;
+            btnManualBuy.textContent = '🟢 Comprar';
+        }
+    });
+}
+
+const btnManualSell = document.getElementById('btn-manual-sell');
+if (btnManualSell) {
+    btnManualSell.addEventListener('click', async () => {
+        const sym = String(currentChartSymbol || 'BTCUSDC').toUpperCase();
+        if (!confirm(`🔴 ¿Confirmas VENDER el 100% disponible de ${sym} a precio de mercado?`)) {
+            return;
+        }
+        btnManualSell.disabled = true;
+        btnManualSell.textContent = '⏳ Vendiendo...';
+        try {
+            const resp = await fetch('/api/v1/dashboard/position/sell', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ symbol: sym })
+            });
+            const res = await resp.json();
+            if (!resp.ok) {
+                alert(`❌ Error en venta: ${res.detail || 'No se pudo ejecutar la venta.'}`);
+            } else {
+                showToast('🔴 Venta Manual Ejecutada', res.message || `Venta ejecutada en ${sym}`);
+                selectedChartTrade = null;
+                renderChartTradeBanner();
+                fetchMetrics();
+                fetchHistoricalData(currentChartSymbol, currentChartInterval);
+            }
+        } catch (err) {
+            alert(`❌ Error de red: ${err.message}`);
+        } finally {
+            btnManualSell.disabled = false;
+            btnManualSell.textContent = '🔴 Vender 100%';
+        }
+    });
 }
 
 if (chartBotSymbolSelect) {
@@ -1615,6 +1736,7 @@ function openTradeOnChart(tradeCtx) {
     if (chartSymbolSearch) chartSymbolSearch.value = '';
 
     updateChartActiveSymbolUI();
+    updateManualTradePanel();
     renderChartTradeBanner();
     switchTab('tab-market');
     fetchHistoricalData(currentChartSymbol, currentChartInterval);
