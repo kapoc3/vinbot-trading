@@ -454,11 +454,29 @@ class DynamicStrategyProxy:
                         if ml_result:
                             ml_signal, ml_confidence = ml_result
 
+                            # Experience Memory Adaptive Penalty: demand higher conviction & smaller size after recent real losses
+                            if signal == "BUY":
+                                from app.services.ml.experience_memory import experience_memory
+                                extra_conf, adapt_size_mult = experience_memory.get_adaptive_penalty(symbol)
+                                if extra_conf > 0:
+                                    req_conf = float(getattr(settings, "ML_CONFIDENCE_THRESHOLD", 0.5)) + extra_conf
+                                    if ml_signal != "BUY" or ml_confidence < req_conf:
+                                        logger.info(
+                                            f"EXPERIENCE VETO | {symbol} BUY blocked by adaptive loss-streak penalty: "
+                                            f"ML={ml_signal} ({ml_confidence:.2f}) < required BUY ({req_conf:.2f})"
+                                        )
+                                        return None
+                                    ensemble_mult *= adapt_size_mult
+                                    logger.info(
+                                        f"EXPERIENCE ADAPT | {symbol} BUY passed strict threshold ({ml_confidence:.2f} >= {req_conf:.2f}), "
+                                        f"size scaled by {adapt_size_mult:.2f}x"
+                                    )
+
                             # Combine with strategy signal
                             final_signal, multiplier = ensemble_predict(
                                 symbol, signal, features, ml_signal, ml_confidence
                             )
-                            ensemble_mult = multiplier
+                            ensemble_mult *= multiplier
 
                             if final_signal != signal:
                                 logger.info(f"ENSEMBLE | {symbol} signal adjusted: {signal} -> {final_signal} (mult: {multiplier})")

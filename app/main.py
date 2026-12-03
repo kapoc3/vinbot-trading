@@ -25,6 +25,7 @@ from app.services.trading_engine import trading_engine
 from app.services.indicators import get_symbol_data
 from app.services.strategy_factory import current_strategy as rsi_strategy, strategy_manager
 from app.services.market_scanner import market_scanner
+from app.services.ml.experience_memory import experience_memory
 
 settings = get_settings()
 
@@ -153,6 +154,13 @@ async def dummy_strategy_callback(data: Dict[str, Any]):
                     risk_manager.record_stop_loss(symbol, reference_high=float(ref_hi))
                 elif net_pnl > 0:
                     risk_manager.clear_post_sl_recovery(symbol)
+                await experience_memory.record_exit(
+                    symbol=symbol,
+                    exit_price=exec_price,
+                    pnl_usd=net_pnl,
+                    pnl_pct=net_pnl_pct,
+                    exit_reason=risk_signal,
+                )
                 logger.info(
                     f"RISK | Exit Order Successful: {order.get('orderId')} "
                     f"(Net: ${net_pnl:.4f}, Gross: ${gross_pnl:.4f}, Fee: ${total_fees:.4f})"
@@ -394,6 +402,25 @@ async def dummy_strategy_callback(data: Dict[str, Any]):
                             reference_high=ref_high_final,
                         )
 
+                        # Record real-trade entry experience snapshot for ML feedback loop
+                        try:
+                            from app.services.ml.feature_engineering import extract_features
+                            from app.services.multi_timeframe import multi_tf_manager
+                            from app.services.regime_service import regime_service
+                            ml_sym_data = multi_tf_manager.get_ml_symbol_data(symbol)
+                            entry_feats = extract_features(ml_sym_data) if (ml_sym_data and ml_sym_data.closes and len(ml_sym_data.closes) >= 50) else None
+                            cur_regime = str(regime_service.current_regimes.get(symbol, "Unknown"))
+                            await experience_memory.record_entry(
+                                symbol=symbol,
+                                order_id=order.get("orderId"),
+                                entry_price=entry_p,
+                                entry_rsi=rsi,
+                                regime=cur_regime,
+                                features=entry_feats,
+                            )
+                        except Exception as exp_err:
+                            logger.debug(f"EXPERIENCE | Entry snapshot skipped for {symbol}: {exp_err}")
+
                         # Save signal strength for exit strategy
                         if rsi is not None:
                             await risk_manager.update_signal_strength(symbol, rsi, settings.RSI_OVERSOLD, "buy")
@@ -407,6 +434,15 @@ async def dummy_strategy_callback(data: Dict[str, Any]):
                         await risk_manager.update_daily_pnl(net_pnl)
                         await rsi_strategy.update_position(symbol, False)
                         await risk_manager.clear_entry_price(symbol)
+                        if net_pnl > 0:
+                            risk_manager.clear_post_sl_recovery(symbol)
+                        await experience_memory.record_exit(
+                            symbol=symbol,
+                            exit_price=exec_price,
+                            pnl_usd=net_pnl,
+                            pnl_pct=net_pnl_pct,
+                            exit_reason="STRATEGY_SELL",
+                        )
 
                         quote_asset = "USDC" if "USDC" in symbol else "USDT"
                         bal_info = await binance_client.get_asset_balance(quote_asset)
@@ -514,6 +550,8 @@ async def auto_train_symbol_model(symbol: str):
             tp_barrier_pct = min(settings.TAKE_PROFIT_PCT, 0.75)
             sl_barrier_pct = min(settings.STOP_LOSS_PCT, 0.55)
 
+        fb_X, fb_y = await experience_memory.get_training_feedback_samples(symbol)
+
         def _prepare_and_train():
             X_samples = []
             y_labels = []
@@ -534,6 +572,10 @@ async def auto_train_symbol_model(symbol: str):
                 X_samples.append(feats)
                 y_labels.append(lbl)
 
+            if fb_X and fb_y:
+                X_samples.extend(fb_X)
+                y_labels.extend(fb_y)
+
             if len(X_samples) >= 80:
                 return len(X_samples), train_model(X_samples, y_labels, symbol, settings.ML_MODEL_PATH)
             return len(X_samples), None
@@ -541,9 +583,10 @@ async def auto_train_symbol_model(symbol: str):
         n_samples, trained = await asyncio.to_thread(_prepare_and_train)
         if trained:
             ml_predictor.models.pop(symbol, None)
+            fb_note = f" + {len(fb_X)} real-trade feedback samples" if fb_X else ""
             logger.info(
                 f"ML AUTO-TRAIN | Triple-Barrier Ensemble refreshed for {symbol} "
-                f"({n_samples} {ml_tf} samples, horizon={horizon} bars, TP={tp_barrier_pct}%/SL={sl_barrier_pct}%)"
+                f"({n_samples} {ml_tf} samples{fb_note}, horizon={horizon} bars, TP={tp_barrier_pct}%/SL={sl_barrier_pct}%)"
             )
     except Exception as e:
         logger.warning(f"ML AUTO-TRAIN | Could not train local model for {symbol}: {e}")
@@ -786,6 +829,7 @@ async def run_trading_bot():
 async def lifespan(app: FastAPI):
     logger.info("Application starting up...")
     await db.connect()
+    await experience_memory.refresh_symbol_stats()
     if settings.NOTIFY_STARTUP_SHUTDOWN:
         await notification_service.notify_status(f"ONLINE monitoring {settings.TRADING_SYMBOLS}", silent=True)
     

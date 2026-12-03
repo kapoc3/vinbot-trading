@@ -81,6 +81,27 @@ class Database:
         await self.connection.execute(
             "CREATE INDEX IF NOT EXISTS idx_orders_symbol_timestamp ON orders(symbol, timestamp DESC)"
         )
+        await self.connection.execute("""
+            CREATE TABLE IF NOT EXISTS trade_experiences (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                symbol TEXT NOT NULL,
+                entry_order_id INTEGER,
+                entry_price REAL,
+                exit_price REAL,
+                entry_rsi REAL,
+                regime TEXT,
+                features_json TEXT,
+                outcome TEXT DEFAULT 'OPEN',
+                pnl_usd REAL DEFAULT 0.0,
+                pnl_pct REAL DEFAULT 0.0,
+                exit_reason TEXT,
+                entry_time DATETIME DEFAULT CURRENT_TIMESTAMP,
+                exit_time DATETIME
+            )
+        """)
+        await self.connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_trade_exp_symbol_time ON trade_experiences(symbol, entry_time DESC)"
+        )
         await self.connection.commit()
 
 # Global database instance
