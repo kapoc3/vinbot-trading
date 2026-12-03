@@ -862,6 +862,37 @@ async def get_dashboard_data(username: str = Depends(verify_session)) -> Dict[st
         "winner_reason": winner_reason,
     }
 
+    # Helper to extract first/final TP percentages from PARTIAL_TP_LEVELS + TAKE_PROFIT_PCT
+    def _parse_tp_targets(levels_str: str, fallback_tp: float) -> tuple[float, float]:
+        pcts: List[float] = []
+        for part in str(levels_str or "").split(","):
+            if ":" in part:
+                try:
+                    pcts.append(float(part.split(":", 1)[0].strip()))
+                except (ValueError, TypeError):
+                    pass
+        pcts.sort()
+        first_tp = pcts[0] if pcts else fallback_tp
+        final_tp = max(pcts[-1], fallback_tp) if pcts else fallback_tp
+        return first_tp, final_tp
+
+    c_tp1_pct, c_tp_final_pct = _parse_tp_targets(
+        getattr(settings, "PARTIAL_TP_LEVELS", "1.0:50,1.8:50"),
+        float(getattr(settings, "TAKE_PROFIT_PCT", 1.8)),
+    )
+    c_fee_factor = float(getattr(settings, "ROUND_TRIP_FEE_FACTOR", 1.001501)) if getattr(settings, "ACCOUNT_FOR_FEES_IN_TP", True) else 1.0
+
+    try:
+        s_tp_fallback = float(scalper_env.get("TAKE_PROFIT_PCT", 1.5))
+    except (ValueError, TypeError):
+        s_tp_fallback = 1.5
+    s_tp1_pct, s_tp_final_pct = _parse_tp_targets(
+        scalper_env.get("PARTIAL_TP_LEVELS", "1.5:100"),
+        s_tp_fallback,
+    )
+    s_fee_rate = scalper_effective_fee / 100.0
+    s_fee_factor = (1.0 + s_fee_rate) / max(1e-9, (1.0 - s_fee_rate))
+
     # Active open positions tracked in RiskManager (Classic) + Scalper SQLite state
     active_positions: Dict[str, Any] = {}
     for sym, pos_data in risk_manager.position_data.items():
@@ -871,6 +902,8 @@ async def get_dashboard_data(username: str = Depends(verify_session)) -> Dict[st
             cur_p = float(pos_data.get("current_price", entry_p) or entry_p)
             unrealized_usd = (cur_p - entry_p) * curr_q
             unrealized_pct = ((cur_p - entry_p) / entry_p) * 100.0 if entry_p > 0 else 0.0
+            tp1_p = round(entry_p * c_fee_factor * (1.0 + c_tp1_pct / 100.0), 4)
+            tp_final_p = round(entry_p * c_fee_factor * (1.0 + c_tp_final_pct / 100.0), 4)
             active_positions[sym] = {
                 "symbol": sym,
                 "bot": "classic",
@@ -882,6 +915,11 @@ async def get_dashboard_data(username: str = Depends(verify_session)) -> Dict[st
                 "unrealized_pnl_usd": round(unrealized_usd, 4),
                 "unrealized_pnl_pct": round(unrealized_pct, 2),
                 "sl_price": round(float(pos_data.get("sl_price", 0.0)), 4),
+                "tp1_price": tp1_p,
+                "tp1_pct": c_tp1_pct,
+                "tp_final_price": tp_final_p,
+                "tp_final_pct": c_tp_final_pct,
+                "early_be_locked": bool(pos_data.get("early_be_locked", False)),
                 "tp_hits": int(pos_data.get("tp_hits", 0)),
                 "entry_time": str(pos_data.get("entry_time", "")),
             }
@@ -914,6 +952,8 @@ async def get_dashboard_data(username: str = Depends(verify_session)) -> Dict[st
                     cur_p = float(live_prices.get(sym_upper) or pos_meta.get("current_price") or entry_p)
                     unrealized_usd = (cur_p - entry_p) * curr_q
                     unrealized_pct = ((cur_p - entry_p) / entry_p) * 100.0 if entry_p > 0 else 0.0
+                    s_tp1_p = round(entry_p * s_fee_factor * (1.0 + s_tp1_pct / 100.0), 4)
+                    s_tp_final_p = round(entry_p * s_fee_factor * (1.0 + s_tp_final_pct / 100.0), 4)
                     active_positions[sym_upper] = {
                         "symbol": sym_upper,
                         "bot": "scalper",
@@ -925,6 +965,11 @@ async def get_dashboard_data(username: str = Depends(verify_session)) -> Dict[st
                         "unrealized_pnl_usd": round(unrealized_usd, 4),
                         "unrealized_pnl_pct": round(unrealized_pct, 2),
                         "sl_price": round(float(pos_meta.get("sl_price", 0.0) or 0.0), 4),
+                        "tp1_price": s_tp1_p,
+                        "tp1_pct": s_tp1_pct,
+                        "tp_final_price": s_tp_final_p,
+                        "tp_final_pct": s_tp_final_pct,
+                        "early_be_locked": bool(pos_meta.get("early_be_locked", False)),
                         "tp_hits": int(pos_meta.get("tp_hits", 0) or 0),
                         "entry_time": str(pos_meta.get("entry_time", "")),
                     }

@@ -44,7 +44,7 @@ async function fetchMetrics() {
         }
         const data = await response.json();
         updateUI(data);
-        
+
         // If a date filter is selected, load filtered trades, otherwise render recent trades from response
         if (selectedDate) {
             fetchFilteredTrades();
@@ -163,13 +163,13 @@ function updateUI(data) {
     if (isBotRunning) {
         statusIndicator.className = 'status-indicator online';
         statusText.textContent = 'En ejecución (ON)';
-        
+
         btnToggleBot.textContent = 'Detener Bot';
         btnToggleBot.className = 'btn btn-danger';
     } else {
         statusIndicator.className = 'status-indicator';
         statusText.textContent = 'Inactivo (OFF)';
-        
+
         btnToggleBot.textContent = 'Iniciar Bot';
         btnToggleBot.className = 'btn btn-primary';
     }
@@ -186,7 +186,7 @@ function updateUI(data) {
     const dailyVal = data.daily_pnl || 0.0;
     dailyPnlEl.textContent = `${dailyVal >= 0 ? '+' : ''}${dailyVal.toFixed(4)}`;
     dailyPnlEl.className = `metric-value ${dailyVal >= 0 ? 'positive' : 'negative'}`;
-    
+
     // Total PnL (Metrics Card)
     const accumVal = data.accumulated_pnl || 0.0;
     accumulatedPnlEl.textContent = `${accumVal >= 0 ? '+' : ''}${accumVal.toFixed(4)}`;
@@ -207,11 +207,11 @@ function updateUI(data) {
     const totalProfit = perf.total_profit || 0.0;
     widgetTotalProfit.textContent = `${totalProfit >= 0 ? '+' : ''}$${totalProfit.toFixed(4)}`;
     widgetTotalProfit.className = `stat-value ${totalProfit >= 0 ? 'positive' : 'negative'}`;
-    
+
     widgetWinRate.textContent = `${(perf.win_rate || 0.0).toFixed(1)}%`;
     widgetTotalTrades.textContent = perf.total_trades || 0;
     widgetRatio.textContent = `${perf.winning_trades || 0} / ${perf.losing_trades || 0}`;
-    
+
     const dd = perf.max_drawdown || 0.0;
     widgetDrawdown.textContent = `$${dd.toFixed(4)}`;
     widgetDrawdown.className = `stat-value ${dd > 0 ? 'negative' : ''}`;
@@ -238,14 +238,14 @@ function updateUI(data) {
     // 4. Render Symbols Grid & Track Strategy changes
     symbolsGrid.innerHTML = '';
     const symbols = Object.keys(data.symbol_regimes || {});
-    
+
     if (symbols.length === 0) {
         symbolsGrid.innerHTML = '<div class="loading-placeholder">Sin pares configurados en .env</div>';
     } else {
         symbols.forEach(symbol => {
             const regime = (data.symbol_regimes[symbol] || 'Unknown').toLowerCase();
             const strategyName = data.symbol_strategies[symbol] || 'RSIStrategy';
-            
+
             // Check if strategy changed for this symbol to trigger a toast
             if (prevStrategies[symbol] && prevStrategies[symbol] !== strategyName) {
                 showToast(
@@ -255,7 +255,7 @@ function updateUI(data) {
             }
             // Save to state
             prevStrategies[symbol] = strategyName;
-            
+
             const card = document.createElement('div');
             card.className = 'symbol-card clickable-card';
             card.title = `Clic para ver análisis y detalles de ${symbol}`;
@@ -906,7 +906,7 @@ function renderTrades(trades) {
         : allTrades.filter(t => (t.bot || 'classic').toLowerCase() === selectedBotFilter);
 
     if (!filteredTrades || filteredTrades.length === 0) {
-        const msg = selectedDate 
+        const msg = selectedDate
             ? `No se han registrado operaciones el día ${selectedDate}.`
             : "No se han registrado operaciones para este filtro.";
         tradesTbody.innerHTML = `<tr><td colspan="7" class="loading-placeholder">${msg}</td></tr>`;
@@ -923,7 +923,7 @@ function renderTrades(trades) {
 
     pageTrades.forEach(trade => {
         const row = document.createElement('tr');
-        
+
         // Format timestamp (ISO to local date-time)
         let dateStr = 'N/A';
         if (trade.timestamp) {
@@ -1068,9 +1068,9 @@ function showToast(title, message) {
         </div>
         <div class="toast-body">${message}</div>
     `;
-    
+
     toastContainer.appendChild(toast);
-    
+
     // Auto-remove toast after 6 seconds
     setTimeout(() => {
         toast.classList.add('fade-out');
@@ -1107,11 +1107,11 @@ btnClearFilter.addEventListener('click', () => {
 btnToggleBot.addEventListener('click', async () => {
     const action = isBotRunning ? 'stop' : 'start';
     const actionSpanish = isBotRunning ? 'DETENER' : 'INICIAR';
-    
+
     if (!confirm(`¿Estás seguro de que deseas ${actionSpanish} el bot de trading?`)) {
         return;
     }
-    
+
     try {
         const response = await fetch(`/api/v1/dashboard/bot/${action}`, { method: 'POST' });
         if (response.ok) {
@@ -1130,7 +1130,7 @@ btnResetOps.addEventListener('click', async () => {
     if (!confirm('🚨 ¡ATENCIÓN! ¿Estás seguro de que deseas REINICIAR todas las estadísticas, PnL diario y limpiar el estado de posiciones abiertas? Esto no cerrará las órdenes en Binance.')) {
         return;
     }
-    
+
     try {
         const response = await fetch('/api/v1/dashboard/reset-operations', { method: 'POST' });
         if (response.ok) {
@@ -1149,7 +1149,7 @@ btnLogout.addEventListener('click', async () => {
     if (!confirm('¿Deseas cerrar tu sesión?')) {
         return;
     }
-    
+
     try {
         const response = await fetch('/api/v1/dashboard/logout', { method: 'POST' });
         if (response.ok) {
@@ -1232,7 +1232,27 @@ function updateChartActiveSymbolUI() {
 function selectChartBotSymbol(sym) {
     const clean = String(sym || '').trim().toUpperCase();
     if (!clean) return;
-    if (selectedChartTrade && selectedChartTrade.symbol !== clean) {
+    const livePos = lastMarketActivePositions && lastMarketActivePositions[clean];
+    if (livePos) {
+        selectedChartTrade = {
+            symbol: clean,
+            bot: livePos.bot || 'classic',
+            entryPrice: parseFloat(livePos.entry_price || 0) || 0,
+            exitPrice: 0,
+            slPrice: parseFloat(livePos.sl_price || 0) || 0,
+            tp1Price: parseFloat(livePos.tp1_price || 0) || 0,
+            tp1Pct: parseFloat(livePos.tp1_pct || 0) || 0,
+            tpFinalPrice: parseFloat(livePos.tp_final_price || 0) || 0,
+            tpFinalPct: parseFloat(livePos.tp_final_pct || 0) || 0,
+            earlyBeLocked: !!livePos.early_be_locked,
+            tpHits: parseInt(livePos.tp_hits || 0, 10) || 0,
+            entryTimeMs: _parseUtcTimestampMs(livePos.entry_time),
+            exitTimeMs: null,
+            pnlUsd: livePos.unrealized_pnl_usd,
+            pnlPct: livePos.unrealized_pnl_pct,
+            label: 'Posición Abierta'
+        };
+    } else if (selectedChartTrade && selectedChartTrade.symbol !== clean) {
         selectedChartTrade = null;
     }
     currentChartSymbol = clean;
@@ -1352,11 +1372,17 @@ function renderChartTradeBanner() {
     if (t.entryPrice > 0) {
         parts.push(`<span style="color:#34d399;font-weight:700;">🟢 Entrada: ${_formatChartPrice(t.entryPrice)}</span>`);
     }
+    if (t.tpFinalPrice > 0) {
+        const tpLbl = t.tpFinalPct > 0 ? ` (+${t.tpFinalPct.toFixed(1)}% neto)` : '';
+        parts.push(`<span style="color:#22d3ee;font-weight:700;">🎯 Techo TP: ${_formatChartPrice(t.tpFinalPrice)}${tpLbl}</span>`);
+    }
     if (t.exitPrice > 0) {
-        parts.push(`<span style="color:#60a5fa;font-weight:700;">🏁 Salida: ${_formatChartPrice(t.exitPrice)}</span>`);
+        parts.push(`<span style="color:#f87171;font-weight:700;">🔴 Salida: ${_formatChartPrice(t.exitPrice)}</span>`);
     }
     if (t.slPrice > 0) {
-        parts.push(`<span style="color:#f87171;font-weight:700;">🛑 SL: ${_formatChartPrice(t.slPrice)}</span>`);
+        const slTag = t.earlyBeLocked ? '🔒 BE+Fees' : '🛑 SL';
+        const slCol = t.earlyBeLocked ? '#34d399' : '#fbbf24';
+        parts.push(`<span style="color:${slCol};font-weight:700;">${slTag}: ${_formatChartPrice(t.slPrice)}</span>`);
     }
     if (t.pnlUsd !== null && t.pnlUsd !== undefined && !isNaN(parseFloat(t.pnlUsd))) {
         const pUsd = parseFloat(t.pnlUsd);
@@ -1403,6 +1429,12 @@ function renderMarketRecentOps(cycles, trades, activePositions) {
             entryPrice: parseFloat(pos.entry_price || 0),
             exitPrice: 0,
             slPrice: parseFloat(pos.sl_price || 0),
+            tp1Price: parseFloat(pos.tp1_price || 0),
+            tp1Pct: parseFloat(pos.tp1_pct || 0),
+            tpFinalPrice: parseFloat(pos.tp_final_price || 0),
+            tpFinalPct: parseFloat(pos.tp_final_pct || 0),
+            earlyBeLocked: !!pos.early_be_locked,
+            tpHits: parseInt(pos.tp_hits || 0, 10) || 0,
             entryTime: pos.entry_time || null,
             exitTime: null,
             pnlUsd: parseFloat(pos.unrealized_pnl_usd || 0),
@@ -1494,8 +1526,8 @@ function renderMarketRecentOps(cycles, trades, activePositions) {
             : '<span style="color: var(--text-secondary); font-size: 0.8rem;">-</span>';
 
         const priceLine = item.exitPrice > 0
-            ? `🟢 ${_formatChartPrice(item.entryPrice)} → 🏁 ${_formatChartPrice(item.exitPrice)}`
-            : `🟢 ${_formatChartPrice(item.entryPrice)}${item.slPrice > 0 ? ` • 🛑 SL ${_formatChartPrice(item.slPrice)}` : ''}`;
+            ? `🟢 ${_formatChartPrice(item.entryPrice)} → 🔴 ${_formatChartPrice(item.exitPrice)}`
+            : `🟢 ${_formatChartPrice(item.entryPrice)}${item.tpFinalPrice > 0 ? ` • 🎯 TP ${_formatChartPrice(item.tpFinalPrice)}` : ''}${item.slPrice > 0 ? ` • ${item.earlyBeLocked ? '🔒 BE' : '🛑 SL'} ${_formatChartPrice(item.slPrice)}` : ''}`;
 
         const card = document.createElement('div');
         card.style.cssText = `padding: 0.75rem 0.9rem; border-radius: 10px; background: ${bgColor}; border: 1px solid ${borderColor}; cursor: pointer; transition: all 0.2s ease;`;
@@ -1522,6 +1554,12 @@ function renderMarketRecentOps(cycles, trades, activePositions) {
                 entryPrice: item.entryPrice,
                 exitPrice: item.exitPrice,
                 slPrice: item.slPrice,
+                tp1Price: item.tp1Price || 0,
+                tp1Pct: item.tp1Pct || 0,
+                tpFinalPrice: item.tpFinalPrice || 0,
+                tpFinalPct: item.tpFinalPct || 0,
+                earlyBeLocked: !!item.earlyBeLocked,
+                tpHits: item.tpHits || 0,
                 entryTime: item.entryTime,
                 exitTime: item.exitTime,
                 pnlUsd: item.pnlUsd,
@@ -1549,6 +1587,12 @@ function openTradeOnChart(tradeCtx) {
         entryPrice: parseFloat(tradeCtx.entryPrice || 0) || 0,
         exitPrice: parseFloat(tradeCtx.exitPrice || 0) || 0,
         slPrice: parseFloat(tradeCtx.slPrice || 0) || 0,
+        tp1Price: parseFloat(tradeCtx.tp1Price || 0) || 0,
+        tp1Pct: parseFloat(tradeCtx.tp1Pct || 0) || 0,
+        tpFinalPrice: parseFloat(tradeCtx.tpFinalPrice || 0) || 0,
+        tpFinalPct: parseFloat(tradeCtx.tpFinalPct || 0) || 0,
+        earlyBeLocked: !!tradeCtx.earlyBeLocked,
+        tpHits: parseInt(tradeCtx.tpHits || 0, 10) || 0,
         entryTimeMs: _parseUtcTimestampMs(tradeCtx.entryTime),
         exitTimeMs: _parseUtcTimestampMs(tradeCtx.exitTime),
         pnlUsd: tradeCtx.pnlUsd,
@@ -1820,17 +1864,54 @@ function renderHistoricalChart(data, type) {
                 }
             }
 
+            if (t.tpFinalPrice > 0) {
+                const tpFinalLabel = t.tpFinalPct > 0
+                    ? `🎯 TECHO TP ${_formatChartPrice(t.tpFinalPrice)} (+${t.tpFinalPct.toFixed(1)}% neto)`
+                    : `🎯 TECHO TP ${_formatChartPrice(t.tpFinalPrice)}`;
+                yaxisAnn.push({
+                    y: t.tpFinalPrice,
+                    borderColor: '#06b6d4',
+                    strokeDashArray: 4,
+                    borderWidth: 2,
+                    label: {
+                        borderColor: '#06b6d4',
+                        position: 'right',
+                        style: { color: '#ffffff', background: '#0891b2', fontSize: '11px', fontWeight: 700, padding: { left: 6, right: 6, top: 2, bottom: 2 } },
+                        text: tpFinalLabel
+                    }
+                });
+            }
+
+            if (t.tp1Price > 0 && t.tp1Price < (t.tpFinalPrice || Infinity) && (t.tpHits || 0) === 0) {
+                const tp1Label = t.tp1Pct > 0
+                    ? `🎯 TP1 (50%) ${_formatChartPrice(t.tp1Price)} (+${t.tp1Pct.toFixed(1)}%)`
+                    : `🎯 TP1 ${_formatChartPrice(t.tp1Price)}`;
+                yaxisAnn.push({
+                    y: t.tp1Price,
+                    borderColor: '#38bdf8',
+                    strokeDashArray: 2,
+                    borderWidth: 1.5,
+                    label: {
+                        borderColor: '#38bdf8',
+                        position: 'left',
+                        style: { color: '#ffffff', background: '#0284c7', fontSize: '10px', fontWeight: 700, padding: { left: 6, right: 6, top: 2, bottom: 2 } },
+                        text: tp1Label
+                    }
+                });
+            }
+
             if (t.slPrice > 0) {
+                const isBe = !!t.earlyBeLocked;
                 yaxisAnn.push({
                     y: t.slPrice,
-                    borderColor: '#f59e0b',
+                    borderColor: isBe ? '#10b981' : '#f59e0b',
                     strokeDashArray: 3,
                     borderWidth: 1.5,
                     label: {
-                        borderColor: '#f59e0b',
+                        borderColor: isBe ? '#10b981' : '#f59e0b',
                         position: 'left',
-                        style: { color: '#ffffff', background: '#b45309', fontSize: '11px', fontWeight: 700, padding: { left: 6, right: 6, top: 2, bottom: 2 } },
-                        text: `🛑 STOP LOSS ${_formatChartPrice(t.slPrice)}`
+                        style: { color: '#ffffff', background: isBe ? '#047857' : '#b45309', fontSize: '11px', fontWeight: 700, padding: { left: 6, right: 6, top: 2, bottom: 2 } },
+                        text: isBe ? `🔒 BE+FEES ${_formatChartPrice(t.slPrice)}` : `🛑 STOP LOSS ${_formatChartPrice(t.slPrice)}`
                     }
                 });
             }
@@ -1917,12 +1998,12 @@ function renderActivePositions(activePositions, data) {
         const isWin = pnlUsd >= 0;
         const sign = isWin ? '+' : '';
         const color = isWin ? 'var(--accent-green)' : 'var(--accent-red)';
-        
+
         const isScalper = pos.bot === 'scalper';
         const botBadge = isScalper
             ? '<span style="font-size: 0.7rem; padding: 2px 8px; border-radius: 999px; background: rgba(168, 85, 247, 0.22); color: #d8b4fe; border: 1px solid rgba(168, 85, 247, 0.45); font-weight: 700;">🟣 SCALPER</span>'
             : '<span style="font-size: 0.7rem; padding: 2px 8px; border-radius: 999px; background: rgba(59, 130, 246, 0.22); color: #93c5fd; border: 1px solid rgba(59, 130, 246, 0.45); font-weight: 700;">🔵 CLÁSICO</span>';
-        
+
         const card = document.createElement('div');
         card.className = 'position-card clickable-card';
         card.title = `Operada por ${pos.bot_label || (isScalper ? 'VinBot Scalper' : 'VinBot Clásico')} — Clic para ver detalle de ${sym}`;
@@ -1972,6 +2053,12 @@ function renderActivePositions(activePositions, data) {
                     entryPrice: pos.entry_price,
                     exitPrice: 0,
                     slPrice: pos.sl_price,
+                    tp1Price: pos.tp1_price || 0,
+                    tp1Pct: pos.tp1_pct || 0,
+                    tpFinalPrice: pos.tp_final_price || 0,
+                    tpFinalPct: pos.tp_final_pct || 0,
+                    earlyBeLocked: !!pos.early_be_locked,
+                    tpHits: pos.tp_hits || 0,
                     entryTime: pos.entry_time,
                     exitTime: null,
                     pnlUsd: pnlUsd,
@@ -1998,7 +2085,7 @@ function openSymbolModal(symbol) {
     const strategy = (data.symbol_strategies && data.symbol_strategies[cleanSym]) || data.strategy_mode || 'Auto';
     const aiSym = (data.ml_insights && data.ml_insights.symbols && data.ml_insights.symbols[cleanSym]) || {};
     const pos = (data.active_positions && data.active_positions[cleanSym]) || null;
-    
+
     // Determine live price
     let price = pos ? pos.current_price : 0.0;
     if (!price && data.wallet && data.wallet.assets) {
@@ -2026,7 +2113,7 @@ function openSymbolModal(symbol) {
     const askPct = 100 - bidPct;
     document.getElementById('modal-obi-bid-bar').style.width = `${bidPct}%`;
     document.getElementById('modal-obi-ask-bar').style.width = `${askPct}%`;
-    
+
     const obiHint = document.getElementById('modal-obi-hint');
     if (obi > 0.20) {
         obiHint.textContent = '🟢 Fuerte soporte comprador en el libro de órdenes (Presión alcista)';
@@ -2409,7 +2496,7 @@ async function sendChatMessage(customPromptText = null) {
         }
 
         const data = await response.json();
-        
+
         // Remove typing indicator
         if (typingEl && typingEl.parentNode) {
             typingEl.parentNode.removeChild(typingEl);
@@ -2525,7 +2612,7 @@ if (chatInputTextarea) {
         }
     });
 
-    chatInputTextarea.addEventListener('input', function() {
+    chatInputTextarea.addEventListener('input', function () {
         this.style.height = 'auto';
         this.style.height = Math.min(this.scrollHeight, 120) + 'px';
     });
