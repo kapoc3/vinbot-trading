@@ -72,6 +72,10 @@ class Settings(BaseSettings):
     # Dynamic Position Sizing
     ENABLE_DYNAMIC_SIZING: bool = True
     FIXED_ORDER_VALUE_USDT: float = 10.0
+    SYMBOL_SIZE_MULTIPLIERS: str = ""  # Optional per-symbol volatility scaling, e.g. "SUIUSDC:0.75,DOGEUSDC:0.85"
+    ENABLE_LIMIT_MAKER_ORDERS: bool = True  # Use LIMIT maker orders at best bid/ask for BUY & TP (STOP_LOSS stays MARKET)
+    LIMIT_ORDER_TIMEOUT_SECONDS: int = 12  # Seconds to wait for LIMIT fill before cancelling/falling back to MARKET
+    LIMIT_FALLBACK_TO_MARKET: bool = True  # Fallback to MARKET if LIMIT does not fill within timeout
     ALLOCATED_CAPITAL: float = 1000.0
     WALLET_GOAL_USD: float = 100.0
     RISK_PER_TRADE_PCT: float = 1.0

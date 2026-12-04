@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from typing import Dict, Any, List, Optional
 from app.core.config import get_settings
@@ -91,6 +92,116 @@ class TradingEngine:
         except Exception as e:
             logger.error(f"Failed to place market order: {e}")
             raise e
+
+    async def place_limit_order_with_fallback(
+        self,
+        symbol: str,
+        side: str,
+        quantity: float,
+        rsi: Optional[float] = None,
+        current_price: float = 0.0,
+        notify: bool = True,
+        timeout_seconds: Optional[int] = None,
+        fallback_to_market: Optional[bool] = None,
+    ) -> Dict[str, Any]:
+        """
+        Hybrid LIMIT Maker execution for BUY entries and Take Profit exits:
+        Places a GTC LIMIT order at best bid (BUY) or best ask (SELL) to capture the spread
+        instead of paying it. Polls up to timeout_seconds; if unfilled, cancels cleanly and
+        falls back to MARKET so no Take Profit or valid entry is missed.
+        """
+        if (
+            self.paper_engine.is_paper_symbol(symbol)
+            or getattr(settings, "BINANCE_ENV", "prod") == "mock"
+            or getattr(settings, "BROKER_BACKEND", "binance").lower() == "alpaca"
+        ):
+            return await self.place_market_order(symbol, side, quantity, rsi=rsi, current_price=current_price, notify=notify)
+
+        timeout_sec = int(timeout_seconds if timeout_seconds is not None else getattr(settings, "LIMIT_ORDER_TIMEOUT_SECONDS", 12))
+        do_fallback = bool(fallback_to_market if fallback_to_market is not None else getattr(settings, "LIMIT_FALLBACK_TO_MARKET", True))
+
+        try:
+            # 1. Fetch live best bid/ask and tickSize
+            book = await binance_client.request("GET", "/api/v3/ticker/bookTicker", params={"symbol": symbol}, signed=False)
+            lot_info = await binance_client.get_exchange_info(symbol)
+            tick_size = float(lot_info.get("tickSize", 0.0) or 0.0)
+
+            raw_limit_price = float(book.get("bidPrice", 0.0)) if side == "BUY" else float(book.get("askPrice", 0.0))
+            if raw_limit_price <= 0 or tick_size <= 0:
+                return await self.place_market_order(symbol, side, quantity, rsi=rsi, current_price=current_price, notify=notify)
+
+            limit_price_str = binance_client.round_step(raw_limit_price, tick_size)
+            limit_price = float(limit_price_str)
+            if limit_price <= 0:
+                return await self.place_market_order(symbol, side, quantity, rsi=rsi, current_price=current_price, notify=notify)
+
+            params = {
+                "symbol": symbol,
+                "side": side,
+                "type": "LIMIT",
+                "timeInForce": "GTC",
+                "quantity": str(quantity),
+                "price": limit_price_str,
+            }
+            logger.info(f"HYBRID LIMIT | Placing {side} LIMIT maker order for {quantity} {symbol} @ {limit_price_str}")
+            order = await binance_client.request("POST", "/v3/order", params=params, signed=True)
+            order_id = order.get("orderId")
+
+            # 2. Poll until FILLED or timeout
+            elapsed = 0.0
+            poll_step = 2.0
+            while order.get("status") not in ("FILLED", "CANCELED", "REJECTED", "EXPIRED") and elapsed < timeout_sec:
+                await asyncio.sleep(poll_step)
+                elapsed += poll_step
+                order = await self.check_order_status(symbol, order_id)
+
+            if order.get("status") == "FILLED":
+                logger.info(f"HYBRID LIMIT | {side} LIMIT order {order_id} FILLED @ {limit_price_str} (spread saved!)")
+                self.order_history.append(order)
+                await persistence.save_order(order, rsi=rsi)
+                if notify:
+                    exec_price = float(order.get("price", limit_price) or limit_price)
+                    exec_qty = float(order.get("executedQty", quantity) or quantity)
+                    quote_asset = "USDC" if "USDC" in symbol else "USDT"
+                    bal_info = await binance_client.get_asset_balance(quote_asset)
+                    current_bal = float(bal_info.get("free", 0.0))
+                    await notification_service.notify_order(
+                        symbol, side, exec_price, exec_qty, rsi=rsi, balance=current_bal, quote_asset=quote_asset
+                    )
+                trading_orders_total.labels(symbol=symbol, side=side).inc()
+                return order
+
+            # 3. Timeout reached -> cancel remaining open order
+            try:
+                await self.cancel_order(symbol, order_id)
+                order = await self.check_order_status(symbol, order_id)
+            except Exception as ce:
+                logger.warning(f"HYBRID LIMIT | Cancel check for {order_id}: {ce}")
+
+            exec_qty = float(order.get("executedQty", 0.0) or 0.0)
+            if exec_qty > 0 and (exec_qty * limit_price) >= 5.50:
+                logger.info(f"HYBRID LIMIT | Partial fill retained ({exec_qty} {symbol} @ {limit_price_str})")
+                self.order_history.append(order)
+                await persistence.save_order(order, rsi=rsi)
+                trading_orders_total.labels(symbol=symbol, side=side).inc()
+                return order
+
+            # 4. Fallback to MARKET for remaining quantity
+            if do_fallback:
+                rem_qty = max(0.0, float(quantity) - exec_qty)
+                step_size = float(lot_info.get("stepSize", 0.000001))
+                rem_qty_rounded = float(binance_client.round_step(rem_qty, step_size))
+                if rem_qty_rounded > 0:
+                    logger.info(
+                        f"HYBRID LIMIT | Timeout ({timeout_sec}s) on {symbol} {side} LIMIT -> falling back to MARKET ({rem_qty_rounded})"
+                    )
+                    return await self.place_market_order(
+                        symbol, side, rem_qty_rounded, rsi=rsi, current_price=current_price, notify=notify
+                    )
+            return order
+        except Exception as e:
+            logger.warning(f"HYBRID LIMIT | Error placing LIMIT for {symbol} {side} ({e}) -> falling back to MARKET")
+            return await self.place_market_order(symbol, side, quantity, rsi=rsi, current_price=current_price, notify=notify)
 
     async def cancel_order(self, symbol: str, order_id: int) -> Dict[str, Any]:
         """Cancel an active order (Task 4.2)."""

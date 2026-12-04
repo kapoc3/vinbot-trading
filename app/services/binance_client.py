@@ -264,15 +264,19 @@ class BinanceClient:
         return [data] if data else []
 
     async def get_exchange_info(self, symbol: str) -> Dict[str, Any]:
-        """Fetch and cache LOT_SIZE for a symbol."""
+        """Fetch and cache LOT_SIZE + PRICE_FILTER (tickSize) for a symbol."""
         if symbol not in self.exchange_info:
             logger.info(f"Fetching exchange info for {symbol}...")
             data = await self.request("GET", "/api/v3/exchangeInfo", params={"symbol": symbol})
             symbol_data = next((s for s in data["symbols"] if s["symbol"] == symbol), None)
             if symbol_data:
                 lot_size = next((f for f in symbol_data["filters"] if f["filterType"] == "LOT_SIZE"), None)
-                if lot_size:
-                    self.exchange_info[symbol] = lot_size
+                price_filter = next((f for f in symbol_data["filters"] if f["filterType"] == "PRICE_FILTER"), None)
+                merged = dict(lot_size) if lot_size else {}
+                if price_filter and "tickSize" in price_filter:
+                    merged["tickSize"] = price_filter["tickSize"]
+                if merged:
+                    self.exchange_info[symbol] = merged
         return self.exchange_info.get(symbol, {})
     
     async def get_asset_balance(self, asset: str) -> Dict[str, str]:

@@ -132,8 +132,19 @@ async def dummy_strategy_callback(data: Dict[str, Any]):
                 await risk_manager.clear_entry_price(symbol)
                 return
 
-            # 1.2 Place the SELL order (suppress duplicate raw order notification)
-            order = await trading_engine.place_market_order(symbol, "SELL", quantity=quantity, rsi=None, notify=False)
+            # 1.2 Place the SELL order (Hybrid LIMIT for TP/Partial TP to save spread; MARKET for STOP_LOSS/BE/Trailing)
+            use_limit_exit = (
+                getattr(settings, "ENABLE_LIMIT_MAKER_ORDERS", True)
+                and risk_signal in ("TAKE_PROFIT", "PARTIAL_TP")
+            )
+            if use_limit_exit:
+                order = await trading_engine.place_limit_order_with_fallback(
+                    symbol, "SELL", quantity=quantity, rsi=None, current_price=close_price, notify=False
+                )
+            else:
+                order = await trading_engine.place_market_order(
+                    symbol, "SELL", quantity=quantity, rsi=None, current_price=close_price, notify=False
+                )
             exec_price = _extract_order_fill_price(order, close_price)
             exec_qty = float(order.get("executedQty", quantity))
             gross_pnl, total_fees, net_pnl = risk_manager.calculate_net_trade_pnl(entry_p, exec_price, exec_qty)
@@ -301,6 +312,22 @@ async def dummy_strategy_callback(data: Dict[str, Any]):
                     elif obi > 0.25:
                         pos_mult = min(1.25, pos_mult * 1.1)
                         logger.info(f"OBI BOOST | {symbol} strong Bid support (OBI={obi:.2f}), mult -> {pos_mult:.2f}x")
+
+                    # Per-symbol volatility sizing multiplier (e.g. SUIUSDC:0.75)
+                    raw_sym_mults = str(getattr(settings, "SYMBOL_SIZE_MULTIPLIERS", "") or "").strip()
+                    if raw_sym_mults:
+                        for pair in raw_sym_mults.split(","):
+                            if ":" in pair:
+                                k_sym, v_mult = pair.split(":", 1)
+                                if k_sym.strip().upper() == symbol.upper():
+                                    try:
+                                        sym_factor = float(v_mult.strip())
+                                        if 0.2 <= sym_factor <= 1.5:
+                                            pos_mult *= sym_factor
+                                            logger.info(f"VOLATILITY SIZING | {symbol} scaled by {sym_factor:.2f}x -> mult {pos_mult:.2f}x")
+                                    except (ValueError, TypeError):
+                                        pass
+                                    break
                     if settings.ENABLE_DYNAMIC_SIZING:
                         # Calculate SL price using ATR volatility when available, otherwise percentage fallback
                         pct_sl = close_price * (1 - settings.STOP_LOSS_PCT / 100.0)
@@ -381,9 +408,14 @@ async def dummy_strategy_callback(data: Dict[str, Any]):
                 try:
                     logger.info(f"EXECUTION | Placing {side} order for {symbol} at {close_price} (Qty: {quantity})")
                     entry_p_before = risk_manager.entry_prices.get(symbol, 0.0)
-                    order = await trading_engine.place_market_order(
-                        symbol, side, quantity, rsi=rsi, notify=(side == "BUY")
-                    )
+                    if getattr(settings, "ENABLE_LIMIT_MAKER_ORDERS", True):
+                        order = await trading_engine.place_limit_order_with_fallback(
+                            symbol, side, quantity, rsi=rsi, current_price=close_price, notify=(side == "BUY")
+                        )
+                    else:
+                        order = await trading_engine.place_market_order(
+                            symbol, side, quantity, rsi=rsi, current_price=close_price, notify=(side == "BUY")
+                        )
                     
                     # Update local states
                     if side == "BUY":
