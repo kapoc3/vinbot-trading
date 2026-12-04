@@ -210,7 +210,20 @@ function updateUI(data) {
 
     widgetWinRate.textContent = `${(perf.win_rate || 0.0).toFixed(1)}%`;
     widgetTotalTrades.textContent = perf.total_trades || 0;
-    widgetRatio.textContent = `${perf.winning_trades || 0} / ${perf.losing_trades || 0}`;
+    if (data.bot_comparison && data.bot_comparison.classic && data.bot_comparison.scalper) {
+        const c = data.bot_comparison.classic;
+        const s = data.bot_comparison.scalper;
+        const cW = parseInt(c.wins || 0, 10), cL = parseInt(c.losses || 0, 10);
+        const sW = parseInt(s.wins || 0, 10), sL = parseInt(s.losses || 0, 10);
+        widgetRatio.innerHTML = `
+            <div><span style="color: var(--accent-green);">${cW + sW}</span> / <span style="color: var(--accent-red);">${cL + sL}</span></div>
+            <div style="font-size: 0.72rem; font-weight: 600; color: var(--text-secondary); margin-top: 2px;">
+                <span style="color: #60a5fa;">🔵 ${cW}G/${cL}P</span> • <span style="color: #c084fc;">🟣 ${sW}G/${sL}P</span>
+            </div>
+        `;
+    } else {
+        widgetRatio.textContent = `${perf.winning_trades || 0} / ${perf.losing_trades || 0}`;
+    }
 
     const dd = perf.max_drawdown || 0.0;
     widgetDrawdown.textContent = `$${dd.toFixed(4)}`;
@@ -661,6 +674,12 @@ function renderBotComparison(comp) {
             ? '<span style="font-size: 0.68rem; padding: 2px 8px; border-radius: 999px; background: rgba(16, 185, 129, 0.22); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.45); font-weight: 800;">🏆 MÁS EFECTIVO</span>'
             : '';
 
+        const recWins = parseInt(d.recent_wins || 0, 10);
+        const recCycles = parseInt(d.recent_cycles || 0, 10);
+        const recLosses = Math.max(0, recCycles - recWins);
+        const totWins = parseInt(d.wins || 0, 10);
+        const totLosses = parseInt(d.losses || 0, 10);
+
         return `
             <div style="padding: 0.9rem 1rem; border-radius: 10px; background: rgba(255,255,255,0.03); border: 1px solid ${isWinner ? 'rgba(16, 185, 129, 0.45)' : b.accent};">
                 <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.65rem; gap: 0.5rem;">
@@ -671,22 +690,30 @@ function renderBotComparison(comp) {
                     </div>
                     ${winnerBadge}
                 </div>
-                <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.5rem; margin-bottom: 0.6rem;">
+                <div style="display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0.5rem; margin-bottom: 0.6rem;">
                     <div>
-                        <div style="font-size: 0.7rem; color: var(--text-secondary);">PnL Neto (v2 Opt.)</div>
-                        <div style="font-size: 1rem; font-weight: 800; color: ${recColor};">${recPnl >= 0 ? '+' : ''}$${recPnl.toFixed(4)}</div>
+                        <div style="font-size: 0.68rem; color: var(--text-secondary);">PnL Neto (v2)</div>
+                        <div style="font-size: 0.96rem; font-weight: 800; color: ${recColor};">${recPnl >= 0 ? '+' : ''}$${recPnl.toFixed(4)}</div>
                     </div>
                     <div>
-                        <div style="font-size: 0.7rem; color: var(--text-secondary);">ROI % (v2 Opt.)</div>
-                        <div style="font-size: 1rem; font-weight: 800; color: ${recColor};">${recRoi >= 0 ? '+' : ''}${recRoi.toFixed(2)}%</div>
+                        <div style="font-size: 0.68rem; color: var(--text-secondary);">ROI % (v2)</div>
+                        <div style="font-size: 0.96rem; font-weight: 800; color: ${recColor};">${recRoi >= 0 ? '+' : ''}${recRoi.toFixed(2)}%</div>
                     </div>
                     <div>
-                        <div style="font-size: 0.7rem; color: var(--text-secondary);">Win Rate (v2)</div>
-                        <div style="font-size: 1rem; font-weight: 800; color: #ffffff;">${parseFloat(d.recent_win_rate || 0).toFixed(1)}% <span style="font-size: 0.72rem; color: var(--text-secondary);">(${d.recent_wins || 0}/${d.recent_cycles || 0})</span></div>
+                        <div style="font-size: 0.68rem; color: var(--text-secondary);">Win Rate (v2)</div>
+                        <div style="font-size: 0.96rem; font-weight: 800; color: #ffffff;">${parseFloat(d.recent_win_rate || 0).toFixed(1)}%</div>
+                    </div>
+                    <div>
+                        <div style="font-size: 0.68rem; color: var(--text-secondary);">Ganadas / Perdidas</div>
+                        <div style="font-size: 0.94rem; font-weight: 800;">
+                            <span style="color: var(--accent-green);">✅ ${recWins}</span>
+                            <span style="color: var(--text-secondary); margin: 0 2px;">/</span>
+                            <span style="color: var(--accent-red);">❌ ${recLosses}</span>
+                        </div>
                     </div>
                 </div>
-                <div style="display: flex; justify-content: space-between; font-size: 0.74rem; color: var(--text-secondary); border-top: 1px solid rgba(255,255,255,0.06); padding-top: 0.45rem;">
-                    <span>Histórico: <strong style="color: ${totColor};">${totPnl >= 0 ? '+' : ''}$${totPnl.toFixed(2)}</strong> (${d.cycles || 0} ciclos)</span>
+                <div style="display: flex; justify-content: space-between; flex-wrap: wrap; gap: 0.4rem; font-size: 0.74rem; color: var(--text-secondary); border-top: 1px solid rgba(255,255,255,0.06); padding-top: 0.45rem;">
+                    <span>Total Histórico: <strong style="color: var(--accent-green);">${totWins}G</strong> / <strong style="color: var(--accent-red);">${totLosses}P</strong> (<strong style="color: ${totColor};">${totPnl >= 0 ? '+' : ''}$${totPnl.toFixed(2)}</strong>)</span>
                     <span>PF: <strong style="color: #e2e8f0;">${parseFloat(d.profit_factor || 0).toFixed(2)}</strong> • Fees: $${parseFloat(d.fees || 0).toFixed(2)}</span>
                 </div>
             </div>
