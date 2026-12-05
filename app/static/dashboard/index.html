@@ -68,6 +68,12 @@
                     <span class="nav-label">Operaciones</span>
                     <span class="nav-pill" id="nav-trades-pill">0</span>
                 </button>
+                <button class="nav-tab" data-tab="tab-news">
+                    <span class="nav-icon">📰</span>
+                    <span class="nav-label">Muro de Noticias</span>
+                    <span class="nav-pill" id="nav-news-pill"
+                        style="background: rgba(16, 185, 129, 0.22); color: #34d399;">Diario</span>
+                </button>
                 <button class="nav-tab" data-tab="tab-system">
                     <span class="nav-icon">⚙️</span>
                     <span class="nav-label">Sistema & Scanner</span>
@@ -793,6 +799,27 @@
                 </div>
 
                 <!-- ====================================================================
+             TAB 8: MURO DE NOTICIAS (BOLETÍN DIARIO AUTOMÁTICO)
+             ==================================================================== -->
+                <div class="tab-pane" id="tab-news">
+                    <section class="section-container glass">
+                        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.25rem; flex-wrap: wrap; gap: 0.75rem;">
+                            <div>
+                                <h2 style="margin-bottom: 0.2rem; border-left: 4px solid #10b981; padding-left: 0.75rem;">📰 Muro de Noticias — Boletín Diario Automático</h2>
+                                <span style="font-size: 0.8rem; color: var(--text-secondary); padding-left: 0.75rem;">Resumen automático de Clásico + Scalper cada noche a las 23:55 (COL)</span>
+                            </div>
+                            <div style="display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap;">
+                                <span style="font-size: 0.74rem; padding: 4px 10px; border-radius: 999px; background: rgba(16, 185, 129, 0.14); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.3); font-weight: 700;">🕒 Auto 23:55 COL</span>
+                                <button type="button" id="btn-generate-briefing-now" class="btn btn-primary" style="padding: 0.45rem 0.9rem; font-size: 0.82rem;">⚡ Generar Análisis de Hoy</button>
+                            </div>
+                        </div>
+                        <div id="news-feed-container" style="display: flex; flex-direction: column; gap: 1rem;">
+                            <div class="loading-placeholder" style="padding: 1.25rem;">Cargando muro de noticias diarias...</div>
+                        </div>
+                    </section>
+                </div>
+
+                <!-- ====================================================================
              TAB 7: CHATBOT ANALISTA & ESTRATEGA IA (OLLAMA / GPU GTX 1060)
              ==================================================================== -->
                 <div class="tab-pane" id="tab-chat">
@@ -1002,7 +1029,7 @@
     <!-- Floating Notification Container -->
     <div class="toast-container" id="toast-container"></div>
 
-    <script src="app.js?v=22"></script>
+    <script src="app.js?v=23"></script>
 </body>
 
 </html>

@@ -102,6 +102,16 @@ class Database:
         await self.connection.execute(
             "CREATE INDEX IF NOT EXISTS idx_trade_exp_symbol_time ON trade_experiences(symbol, entry_time DESC)"
         )
+        await self.connection.execute("""
+            CREATE TABLE IF NOT EXISTS daily_briefings (
+                report_date TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                market_mood TEXT DEFAULT 'NEUTRAL',
+                summary_text TEXT NOT NULL,
+                details_json TEXT NOT NULL,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
         await self.connection.commit()
 
 # Global database instance

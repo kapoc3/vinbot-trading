@@ -2392,6 +2392,122 @@ async function triggerSellPosition(symbol, qty, currentPrice, pnlUsd) {
 window.triggerSellPosition = triggerSellPosition;
 
 // ==============================================================================
+// DAILY NEWS WALL (MURO DE NOTICIAS / BOLETÍN DIARIO AUTOMÁTICO)
+// ==============================================================================
+async function loadNewsWall() {
+    const container = document.getElementById('news-feed-container');
+    if (!container) return;
+    try {
+        const resp = await fetch('/api/v1/dashboard/briefings?limit=30');
+        if (resp.status === 401) {
+            window.location.href = 'login.html';
+            return;
+        }
+        const data = await resp.json();
+        renderNewsWall(data.items || []);
+    } catch (e) {
+        container.innerHTML = '<div class="loading-placeholder">No se pudo cargar el muro de noticias.</div>';
+    }
+}
+
+function renderNewsWall(items) {
+    const container = document.getElementById('news-feed-container');
+    const pill = document.getElementById('nav-news-pill');
+    if (pill && items) pill.textContent = `${items.length} días`;
+    if (!container) return;
+
+    if (!items || items.length === 0) {
+        container.innerHTML = '<div class="loading-placeholder" style="padding: 1.5rem;">Aún no hay boletines publicados. Haz clic en <strong>⚡ Generar Análisis de Hoy</strong> para crear el primero.</div>';
+        return;
+    }
+
+    container.innerHTML = items.map(item => {
+        const d = item.details || {};
+        const c = d.classic || {};
+        const s = d.scalper || {};
+        const p = d.protections || {};
+        const mood = String(item.market_mood || 'NEUTRAL').toUpperCase();
+        const moodMap = {
+            BULLISH: { label: '🟢 Mercado Alcista', bg: 'rgba(16, 185, 129, 0.18)', col: '#34d399', border: 'rgba(16, 185, 129, 0.4)' },
+            BEARISH: { label: '🔴 Mercado Bajista', bg: 'rgba(239, 68, 68, 0.18)', col: '#f87171', border: 'rgba(239, 68, 68, 0.4)' },
+            NEUTRAL: { label: '🟡 Mercado Lateral', bg: 'rgba(245, 158, 11, 0.18)', col: '#fbbf24', border: 'rgba(245, 158, 11, 0.4)' },
+        };
+        const mStyle = moodMap[mood] || moodMap.NEUTRAL;
+        const cNet = parseFloat(c.net_pnl || 0);
+        const sNet = parseFloat(s.net_pnl || 0);
+        const highlightsHtml = (d.highlights || []).map(h => `<li style="margin-bottom: 0.25rem;">${h}</li>`).join('');
+
+        return `
+            <article style="padding: 1.2rem 1.35rem; border-radius: 12px; background: rgba(15, 23, 42, 0.62); border: 1px solid ${mStyle.border};">
+                <div style="display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 0.65rem; margin-bottom: 0.75rem;">
+                    <div>
+                        <div style="display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; margin-bottom: 0.25rem;">
+                            <span style="font-size: 0.76rem; font-weight: 800; color: #93c5fd; background: rgba(59, 130, 246, 0.15); padding: 2px 8px; border-radius: 6px;">📅 ${item.report_date}</span>
+                            <span style="font-size: 0.74rem; font-weight: 700; color: ${mStyle.col}; background: ${mStyle.bg}; padding: 2px 9px; border-radius: 999px;">${mStyle.label}</span>
+                        </div>
+                        <h3 style="margin: 0; font-size: 1.05rem; color: #ffffff;">${item.title}</h3>
+                    </div>
+                    <span style="font-size: 0.72rem; color: var(--text-secondary);">Actualizado: ${d.generated_at_col || item.created_at || ''}</span>
+                </div>
+
+                <p style="font-size: 0.88rem; color: #cbd5e1; line-height: 1.55; margin-bottom: 0.9rem;">${item.summary_text}</p>
+
+                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 0.75rem; margin-bottom: 0.85rem;">
+                    <div style="padding: 0.7rem 0.85rem; border-radius: 9px; background: rgba(59, 130, 246, 0.08); border: 1px solid rgba(59, 130, 246, 0.28);">
+                        <div style="font-size: 0.74rem; color: #93c5fd; font-weight: 700; margin-bottom: 0.25rem;">🔵 VinBot Clásico</div>
+                        <div style="font-size: 0.95rem; font-weight: 800; color: ${cNet >= 0 ? 'var(--accent-green)' : 'var(--accent-red)'};">${cNet >= 0 ? '+' : ''}$${cNet.toFixed(4)} USD</div>
+                        <div style="font-size: 0.74rem; color: var(--text-secondary);">✅ ${c.wins || 0}G / ❌ ${c.losses || 0}P (${c.cycles || 0} ciclos) • Fees: $${parseFloat(c.fees || 0).toFixed(3)}</div>
+                    </div>
+                    <div style="padding: 0.7rem 0.85rem; border-radius: 9px; background: rgba(168, 85, 247, 0.08); border: 1px solid rgba(168, 85, 247, 0.28);">
+                        <div style="font-size: 0.74rem; color: #d8b4fe; font-weight: 700; margin-bottom: 0.25rem;">🟣 VinBot Scalper</div>
+                        <div style="font-size: 0.95rem; font-weight: 800; color: ${sNet >= 0 ? 'var(--accent-green)' : 'var(--accent-red)'};">${sNet >= 0 ? '+' : ''}$${sNet.toFixed(4)} USD</div>
+                        <div style="font-size: 0.74rem; color: var(--text-secondary);">✅ ${s.wins || 0}G / ❌ ${s.losses || 0}P (${s.cycles || 0} ciclos) • Fees: $${parseFloat(s.fees || 0).toFixed(3)}</div>
+                    </div>
+                    <div style="padding: 0.7rem 0.85rem; border-radius: 9px; background: rgba(255, 255, 255, 0.03); border: 1px solid rgba(255, 255, 255, 0.08);">
+                        <div style="font-size: 0.74rem; color: #e2e8f0; font-weight: 700; margin-bottom: 0.25rem;">🛡️ Escudos Activos del Día</div>
+                        <div style="font-size: 0.76rem; color: var(--text-secondary); line-height: 1.5;">
+                            BTC Bajista: <strong style="color:#f87171;">${p.btc_bearish_vetos || 0}</strong> • Bounce: <strong style="color:#fbbf24;">${p.bounce_vetos || 0}</strong><br/>
+                            Auto-BE: <strong style="color:#34d399;">${p.auto_be_locks || 0}</strong> • LIMIT Fills: <strong style="color:#60a5fa;">${p.hybrid_limit_fills || 0}</strong>
+                        </div>
+                    </div>
+                </div>
+
+                <ul style="margin: 0; padding-left: 1.2rem; font-size: 0.8rem; color: #94a3b8; line-height: 1.5;">
+                    ${highlightsHtml}
+                </ul>
+            </article>
+        `;
+    }).join('');
+}
+
+const btnGenBriefing = document.getElementById('btn-generate-briefing-now');
+if (btnGenBriefing) {
+    btnGenBriefing.addEventListener('click', async () => {
+        btnGenBriefing.disabled = true;
+        btnGenBriefing.textContent = '⏳ Analizando...';
+        try {
+            const resp = await fetch('/api/v1/dashboard/briefings/generate', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({})
+            });
+            const data = await resp.json();
+            if (resp.ok) {
+                renderNewsWall(data.items || []);
+                showToast('📰 Boletín Publicado', `Análisis de ${data.briefing?.report_date || 'hoy'} actualizado en el Muro.`);
+            } else {
+                alert('Error generando el boletín diario.');
+            }
+        } catch (err) {
+            alert(`Error de red: ${err.message}`);
+        } finally {
+            btnGenBriefing.disabled = false;
+            btnGenBriefing.textContent = '⚡ Generar Análisis de Hoy';
+        }
+    });
+}
+
+// ==============================================================================
 // TAB NAVIGATION SYSTEM
 // ==============================================================================
 const tabHeaders = {
@@ -2400,7 +2516,8 @@ const tabHeaders = {
     'tab-market': { title: '📈 Mercado & Gráficos', sub: 'Análisis técnico de velas y confluencia en vivo' },
     'tab-ai': { title: '🧠 Inteligencia Artificial', sub: 'Predicciones locales, vetoes de riesgo y modelo Kronos' },
     'tab-trades': { title: '📜 Historial de Operaciones', sub: 'Ciclos de compra y venta con ganancia neta verificada' },
-    'tab-system': { title: '⚙️ Sistema & Scanner', sub: 'Arquitectura Core-Satellite 70/30 y blindaje de comisiones' },
+    'tab-news': { title: '📰 Muro de Noticias', sub: 'Boletín diario automático con el diagnóstico completo de Clásico y Scalper' },
+    'tab-system': { title: '⚙️ Sistema & Scanner', sub: 'Arquitectura Core-Satellite y blindaje de comisiones' },
     'tab-chat': { title: '💬 IA Asesor (Ollama)', sub: 'Consultas en lenguaje natural con aceleración GPU GTX 1060' },
 };
 
@@ -2442,6 +2559,11 @@ function switchTab(tabId) {
                 chartInstance.windowResize();
             }
         }, 60);
+    }
+
+    // If switching to news wall tab, refresh daily briefings
+    if (tabId === 'tab-news') {
+        loadNewsWall();
     }
 }
 
@@ -2787,3 +2909,6 @@ setInterval(fetchMetrics, 10000);
 
 // Initial historical chart load
 fetchHistoricalData(currentChartSymbol, currentChartInterval);
+
+// Initial news wall load (populates sidebar badge and feed)
+loadNewsWall();

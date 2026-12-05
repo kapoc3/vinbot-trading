@@ -872,6 +872,45 @@ async def run_trading_bot():
         await asyncio.sleep(1)
 
 
+async def background_daily_briefing_task():
+    """Automatically generate and publish the daily News Wall briefing at 23:55 Colombia (UTC-5)."""
+    if settings.ENABLE_MARKET_SCANNER:
+        return  # Only vinbot-classic (Dashboard host) publishes the unified News Wall
+    from datetime import datetime, timezone, timedelta
+    from app.services.daily_briefing import generate_daily_briefing, list_briefings
+
+    col_tz = timezone(timedelta(hours=-5))
+    last_eod_published: str = ""
+    await asyncio.sleep(10)
+
+    # Seed initial wall on startup if empty (yesterday + today) so the News Wall is immediately useful
+    try:
+        existing = await list_briefings(limit=5)
+        existing_dates = {b["report_date"] for b in existing}
+        now_col = datetime.now(col_tz)
+        yest_str = (now_col - timedelta(days=1)).strftime("%Y-%m-%d")
+        today_str = now_col.strftime("%Y-%m-%d")
+        if yest_str not in existing_dates:
+            await generate_daily_briefing(yest_str)
+        if today_str not in existing_dates:
+            await generate_daily_briefing(today_str)
+    except Exception as e:
+        logger.warning(f"BRIEFING | Startup seed error: {e}")
+
+    while True:
+        try:
+            await asyncio.sleep(60)
+            now_col = datetime.now(col_tz)
+            today_str = now_col.strftime("%Y-%m-%d")
+            if now_col.hour == 23 and now_col.minute >= 55 and last_eod_published != today_str:
+                await generate_daily_briefing(today_str)
+                last_eod_published = today_str
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            logger.error(f"Error in background_daily_briefing_task: {e}")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logger.info("Application starting up...")
@@ -885,6 +924,7 @@ async def lifespan(app: FastAPI):
     metrics_task = asyncio.create_task(background_metrics_task())
     ml_retrain_task = asyncio.create_task(background_ml_retrain_task())
     scanner_task = asyncio.create_task(background_market_scanner_task())
+    briefing_task = asyncio.create_task(background_daily_briefing_task())
     yield
     # Shutdown
     logger.info("Application shutting down...")
@@ -895,6 +935,7 @@ async def lifespan(app: FastAPI):
     metrics_task.cancel()
     ml_retrain_task.cancel()
     scanner_task.cancel()
+    briefing_task.cancel()
     for sym_task in list(active_stream_tasks.values()):
         sym_task.cancel()
     active_stream_tasks.clear()

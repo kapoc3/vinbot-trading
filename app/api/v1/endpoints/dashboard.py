@@ -36,6 +36,9 @@ class ManualBuyRequest(BaseModel):
     symbol: str
     amount_usd: float
 
+class GenerateBriefingRequest(BaseModel):
+    date: Optional[str] = None
+
 class AIChatRequest(BaseModel):
     message: str
     history: Optional[List[Dict[str, str]]] = None
@@ -1432,6 +1435,22 @@ async def get_ai_chat_status(username: str = Depends(verify_session)):
     """Check local Ollama engine status and GPU model readiness."""
     from app.services.ai_chat_service import ai_chat_service
     return await ai_chat_service.check_ollama_status()
+
+
+@router.get("/briefings")
+async def get_daily_briefings(limit: int = 30, username: str = Depends(verify_session)):
+    """Return daily automated news wall briefings ordered newest-first."""
+    from app.services.daily_briefing import list_briefings
+    return {"items": await list_briefings(limit=limit)}
+
+
+@router.post("/briefings/generate")
+async def trigger_daily_briefing(payload: Optional[GenerateBriefingRequest] = None, username: str = Depends(verify_session)):
+    """Manually generate or refresh the daily briefing for today (or a specified YYYY-MM-DD date)."""
+    from app.services.daily_briefing import generate_daily_briefing, list_briefings
+    target_date = payload.date if (payload and payload.date) else None
+    item = await generate_daily_briefing(target_date_col=target_date)
+    return {"status": "success", "briefing": item, "items": await list_briefings(limit=30)}
 
 
 @router.get("/broker/status")
