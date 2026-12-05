@@ -31,8 +31,29 @@ class RiskManager:
         self.post_sl_recovery: Dict[str, Dict[str, Any]] = {}
 
     async def load_initial_state(self, symbols: List[str]):
-        """Load entry prices and daily loss status from persistence."""
-        for symbol in symbols:
+        """Load entry prices and daily loss status from persistence (including manual non-configured symbols)."""
+        all_symbols = list(dict.fromkeys([s.strip().upper() for s in symbols if s.strip()]))
+        try:
+            from app.core.database import db
+            if db.connection is not None:
+                async with db.connection.execute(
+                    "SELECT key, value FROM bot_state WHERE key LIKE '%_entry_price'"
+                ) as cursor:
+                    rows = await cursor.fetchall()
+                    for row in rows:
+                        k_str = str(row[0] or "")
+                        try:
+                            val_num = float(row[1] or 0.0)
+                        except (ValueError, TypeError):
+                            val_num = 0.0
+                        if val_num > 0 and k_str.endswith("_entry_price"):
+                            sym_u = k_str[:-len("_entry_price")].upper()
+                            if sym_u and sym_u not in all_symbols:
+                                all_symbols.append(sym_u)
+        except Exception as e:
+            logger.debug(f"RISK | Could not scan extra manual symbols in bot_state: {e}")
+
+        for symbol in all_symbols:
             key_p = f"{symbol.lower()}_entry_price"
             price = await persistence.get_state(key_p, 0.0)
             if price > 0:

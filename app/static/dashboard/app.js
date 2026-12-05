@@ -2149,9 +2149,12 @@ function renderActivePositions(activePositions, data) {
         const color = isWin ? 'var(--accent-green)' : 'var(--accent-red)';
 
         const isScalper = pos.bot === 'scalper';
-        const botBadge = isScalper
-            ? '<span style="font-size: 0.7rem; padding: 2px 8px; border-radius: 999px; background: rgba(168, 85, 247, 0.22); color: #d8b4fe; border: 1px solid rgba(168, 85, 247, 0.45); font-weight: 700;">🟣 SCALPER</span>'
-            : '<span style="font-size: 0.7rem; padding: 2px 8px; border-radius: 999px; background: rgba(59, 130, 246, 0.22); color: #93c5fd; border: 1px solid rgba(59, 130, 246, 0.45); font-weight: 700;">🔵 CLÁSICO</span>';
+        const isManual = pos.bot === 'manual';
+        const botBadge = isManual
+            ? '<span style="font-size: 0.7rem; padding: 2px 8px; border-radius: 999px; background: rgba(245, 158, 11, 0.22); color: #fcd34d; border: 1px solid rgba(245, 158, 11, 0.45); font-weight: 700;">✋ MANUAL</span>'
+            : (isScalper
+                ? '<span style="font-size: 0.7rem; padding: 2px 8px; border-radius: 999px; background: rgba(168, 85, 247, 0.22); color: #d8b4fe; border: 1px solid rgba(168, 85, 247, 0.45); font-weight: 700;">🟣 SCALPER</span>'
+                : '<span style="font-size: 0.7rem; padding: 2px 8px; border-radius: 999px; background: rgba(59, 130, 246, 0.22); color: #93c5fd; border: 1px solid rgba(59, 130, 246, 0.45); font-weight: 700;">🔵 CLÁSICO</span>');
 
         const card = document.createElement('div');
         card.className = 'position-card clickable-card';

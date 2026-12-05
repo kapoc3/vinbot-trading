@@ -897,27 +897,42 @@ async def get_dashboard_data(username: str = Depends(verify_session)) -> Dict[st
     s_fee_rate = scalper_effective_fee / 100.0
     s_fee_factor = (1.0 + s_fee_rate) / max(1e-9, (1.0 - s_fee_rate))
 
-    # Active open positions tracked in RiskManager (Classic) + Scalper SQLite state
+    # Active open positions tracked in RiskManager (Classic + Manual) + Scalper SQLite state
     active_positions: Dict[str, Any] = {}
     for sym, pos_data in risk_manager.position_data.items():
         entry_p = risk_manager.entry_prices.get(sym, 0.0)
         curr_q = float(pos_data.get("current_qty", 0.0))
         if entry_p > 0 and curr_q > 0:
-            cur_p = float(pos_data.get("current_price", entry_p) or entry_p)
-            unrealized_usd = (cur_p - entry_p) * curr_q
-            unrealized_pct = ((cur_p - entry_p) / entry_p) * 100.0 if entry_p > 0 else 0.0
+            # Always prefer live Binance price so manual buys on non-Classic symbols (e.g. XRPUSDC) show real live PnL
+            cur_p = float(live_prices.get(sym) or pos_data.get("current_price") or 0.0)
+            if cur_p <= 0:
+                try:
+                    t_res = await binance_client.request("GET", "/api/v3/ticker/price", params={"symbol": sym}, signed=False)
+                    cur_p = float(t_res.get("price", 0.0)) if isinstance(t_res, dict) else 0.0
+                except Exception:
+                    cur_p = 0.0
+            if cur_p <= 0:
+                cur_p = entry_p
+            pos_data["current_price"] = cur_p
+
+            gross_usd, est_fees, net_usd = risk_manager.calculate_net_trade_pnl(entry_p, cur_p, curr_q)
+            cost_usd = entry_p * curr_q
+            net_pct = (net_usd / cost_usd) * 100.0 if cost_usd > 0 else 0.0
             tp1_p = round(entry_p * c_fee_factor * (1.0 + c_tp1_pct / 100.0), 4)
             tp_final_p = round(entry_p * c_fee_factor * (1.0 + c_tp_final_pct / 100.0), 4)
+            is_manual_sym = sym.upper() not in classic_symbols
             active_positions[sym] = {
                 "symbol": sym,
-                "bot": "classic",
-                "bot_label": "VinBot Clásico",
+                "bot": "manual" if is_manual_sym else "classic",
+                "bot_label": "Manual (Dashboard)" if is_manual_sym else "VinBot Clásico",
                 "entry_price": entry_p,
                 "current_price": cur_p,
                 "quantity": curr_q,
                 "value_usd": round(cur_p * curr_q, 2),
-                "unrealized_pnl_usd": round(unrealized_usd, 4),
-                "unrealized_pnl_pct": round(unrealized_pct, 2),
+                "unrealized_pnl_usd": round(net_usd, 4),
+                "unrealized_pnl_pct": round(net_pct, 2),
+                "gross_pnl_usd": round(gross_usd, 4),
+                "est_fee_usd": round(est_fees, 4),
                 "sl_price": round(float(pos_data.get("sl_price", 0.0)), 4),
                 "tp1_price": tp1_p,
                 "tp1_pct": c_tp1_pct,
