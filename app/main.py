@@ -646,6 +646,7 @@ async def background_ml_retrain_task():
 
 active_stream_tasks: Dict[str, asyncio.Task] = {}
 active_trading_symbols: List[str] = []
+_subscribing_symbols: set[str] = set()
 
 
 async def warm_up_symbol(symbol: str):
@@ -737,17 +738,23 @@ async def warm_up_symbol(symbol: str):
 
 
 async def subscribe_symbol(symbol: str):
-    """Warm up and start live websocket streaming for a symbol."""
+    """Warm up and start live websocket streaming for a symbol (deduplicated against concurrent scanner/startup races)."""
     clean_sym = symbol.strip().upper()
-    if clean_sym in active_stream_tasks and not active_stream_tasks[clean_sym].done():
-        logger.debug(f"Symbol {clean_sym} already actively streamed.")
+    if (clean_sym in active_stream_tasks and not active_stream_tasks[clean_sym].done()) or clean_sym in _subscribing_symbols:
+        logger.debug(f"Symbol {clean_sym} already actively streamed or warming up.")
         return
-    await warm_up_symbol(clean_sym)
-    task = asyncio.create_task(market_service.stream_klines(clean_sym, "1m", dummy_strategy_callback))
-    active_stream_tasks[clean_sym] = task
-    if clean_sym not in active_trading_symbols:
-        active_trading_symbols.append(clean_sym)
-    logger.info(f"Subscribed and started streaming for {clean_sym}")
+    _subscribing_symbols.add(clean_sym)
+    try:
+        await warm_up_symbol(clean_sym)
+        if clean_sym in active_stream_tasks and not active_stream_tasks[clean_sym].done():
+            return
+        task = asyncio.create_task(market_service.stream_klines(clean_sym, "1m", dummy_strategy_callback))
+        active_stream_tasks[clean_sym] = task
+        if clean_sym not in active_trading_symbols:
+            active_trading_symbols.append(clean_sym)
+        logger.info(f"Subscribed and started streaming for {clean_sym}")
+    finally:
+        _subscribing_symbols.discard(clean_sym)
 
 
 async def unsubscribe_symbol(symbol: str) -> bool:
