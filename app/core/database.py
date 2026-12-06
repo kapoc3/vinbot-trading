@@ -132,6 +132,55 @@ class Database:
         await self.connection.execute(
             "CREATE INDEX IF NOT EXISTS idx_news_risk_time ON news_risk_events(timestamp DESC)"
         )
+        # Safe migrations for extended 30-day test telemetry on trade_experiences
+        for col_ddl in (
+            "ALTER TABLE trade_experiences ADD COLUMN strategy_name TEXT DEFAULT ''",
+            "ALTER TABLE trade_experiences ADD COLUMN ml_prob_tp REAL",
+            "ALTER TABLE trade_experiences ADD COLUMN ml_prob_sl REAL",
+            "ALTER TABLE trade_experiences ADD COLUMN entry_adx REAL",
+            "ALTER TABLE trade_experiences ADD COLUMN execution_type TEXT DEFAULT ''",
+            "ALTER TABLE trade_experiences ADD COLUMN slippage_pct REAL DEFAULT 0.0",
+            "ALTER TABLE trade_experiences ADD COLUMN mfe_pct REAL DEFAULT 0.0",
+            "ALTER TABLE trade_experiences ADD COLUMN mae_pct REAL DEFAULT 0.0",
+        ):
+            try:
+                await self.connection.execute(col_ddl)
+            except Exception:
+                pass
+
+        await self.connection.execute("""
+            CREATE TABLE IF NOT EXISTS veto_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
+                bot_name TEXT NOT NULL,
+                symbol TEXT NOT NULL,
+                veto_reason TEXT NOT NULL,
+                price REAL DEFAULT 0.0,
+                rsi REAL,
+                regime TEXT DEFAULT 'Unknown',
+                strategy_name TEXT DEFAULT '',
+                details TEXT DEFAULT ''
+            )
+        """)
+        await self.connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_veto_events_time ON veto_events(timestamp DESC)"
+        )
+        await self.connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_veto_events_sym_time ON veto_events(symbol, timestamp DESC)"
+        )
+        await self.connection.execute("""
+            CREATE TABLE IF NOT EXISTS daily_equity_snapshots (
+                snapshot_date TEXT PRIMARY KEY,
+                bot_name TEXT NOT NULL,
+                total_wallet_usd REAL DEFAULT 0.0,
+                usdc_free_usd REAL DEFAULT 0.0,
+                positions_value_usd REAL DEFAULT 0.0,
+                open_positions_count INTEGER DEFAULT 0,
+                realized_pnl_today REAL DEFAULT 0.0,
+                btc_price REAL DEFAULT 0.0,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
         await self.connection.commit()
 
 # Global database instance

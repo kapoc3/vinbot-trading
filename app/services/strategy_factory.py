@@ -296,6 +296,7 @@ class DynamicStrategyProxy:
         if signal == "BUY":
             symbol_data = get_symbol_data(symbol)
             cur_rsi = symbol_data.get_rsi()
+            cur_price_v = float(symbol_data.closes[-1]) if symbol_data.closes else 0.0
             active_strat_name_entry = strategy_manager.get_strategy(symbol).__class__.__name__
             base_max_rsi = float(getattr(settings, "MAX_ENTRY_RSI", 40.0))
             # Trend-following MACD crossovers naturally occur at RSI 42-54; allow up to 54 for MacdMaCrossStrategy
@@ -305,6 +306,7 @@ class DynamicStrategyProxy:
                     f"VETO | {symbol} BUY vetoed: Entry RSI {cur_rsi:.2f} > MAX_ENTRY_RSI ({max_entry_rsi:.1f}) "
                     f"(avoiding overextended mid-range entry)"
                 )
+                self._emit_veto_event(symbol, "MAX_ENTRY_RSI", cur_price_v, cur_rsi, active_strat_name_entry, f"RSI {cur_rsi:.2f} > {max_entry_rsi:.1f}")
                 return None
 
             if (
@@ -335,6 +337,7 @@ class DynamicStrategyProxy:
                             f"(closed in bottom {close_pos * 100:.0f}% of range at RSI {cur_rsi:.2f}). "
                             f"Armed 3-bar Bounce Memory waiting for green turn."
                         )
+                        self._emit_veto_event(symbol, "BOUNCE_CONFIRMATION", c_now, cur_rsi, active_strat_name_entry, f"bottom {close_pos*100:.0f}% range")
                         return None
 
         # 3. Volume Confirmation Veto (Only for BUY signals, strategy-aware)
@@ -431,6 +434,11 @@ class DynamicStrategyProxy:
 
                 if not rebound_allowed:
                     logger.info(f"VETO | {symbol} BUY vetoed: {benchmark} Macro Trend is Bearish (Price {current_btc_price:.2f} < EMA {btc_ema:.2f})")
+                    sym_d_v = get_symbol_data(symbol)
+                    sym_p_v = float(sym_d_v.closes[-1]) if (sym_d_v and sym_d_v.closes) else 0.0
+                    sym_r_v = sym_d_v.get_rsi() if sym_d_v else None
+                    strat_v = strategy_manager.get_strategy(symbol).__class__.__name__
+                    self._emit_veto_event(symbol, "BTC_MACRO_BEARISH", sym_p_v, sym_r_v, strat_v, f"{benchmark} {current_btc_price:.2f} < EMA {btc_ema:.2f}")
                     return None
 
         # 5. Relative Strength Filter Veto (vs BTC)
@@ -446,6 +454,8 @@ class DynamicStrategyProxy:
             if alt_roc is not None and btc_roc is not None:
                 if alt_roc < btc_roc:
                     logger.info(f"VETO | {symbol} BUY vetoed: Relative Strength Underperformance (Alt ROC {alt_roc:.2f}% < {benchmark} ROC {btc_roc:.2f}%)")
+                    sym_p_rs = float(symbol_data.closes[-1]) if symbol_data.closes else 0.0
+                    self._emit_veto_event(symbol, "RELATIVE_STRENGTH", sym_p_rs, symbol_data.get_rsi(), strategy_manager.get_strategy(symbol).__class__.__name__, f"Alt ROC {alt_roc:.2f}% < BTC {btc_roc:.2f}%")
                     return None
             elif alt_roc is None or btc_roc is None:
                 # If we don't have enough data history yet, veto for safety
@@ -590,6 +600,36 @@ class DynamicStrategyProxy:
             # Exiting trade: clear state
             self.highest_prices[symbol] = 0.0
             await persistence.set_state(f"{symbol.lower()}_highest_price", 0.0)
+
+    def _emit_veto_event(
+        self,
+        symbol: str,
+        veto_reason: str,
+        price: float,
+        rsi: Optional[float],
+        strategy_name: str,
+        details: str = "",
+    ) -> None:
+        """Fire-and-forget SQLite veto logging (throttled inside experience_memory)."""
+        try:
+            import asyncio
+            from app.services.ml.experience_memory import experience_memory
+            from app.services.regime_service import regime_service
+            regime = str(regime_service.current_regimes.get(symbol, "Unknown"))
+            loop = asyncio.get_running_loop()
+            loop.create_task(
+                experience_memory.record_veto(
+                    symbol=symbol,
+                    veto_reason=veto_reason,
+                    price=price,
+                    rsi=rsi,
+                    regime=regime,
+                    strategy_name=strategy_name,
+                    details=details,
+                )
+            )
+        except Exception:
+            pass
 
     async def load_initial_state(self, symbols: List[str]):
         await strategy_manager.load_initial_states(symbols)

@@ -157,6 +157,9 @@ async def dummy_strategy_callback(data: Dict[str, Any]):
                     f"(Net: ${net_pnl:.4f}, Gross: ${gross_pnl:.4f}, Fee: ${total_fees:.4f})"
                 )
             else:
+                pos_meta_exit = risk_manager.position_data.get(symbol, {})
+                exit_mfe_pct = float(pos_meta_exit.get("mfe_pct", 0.0))
+                exit_mae_pct = float(pos_meta_exit.get("mae_pct", 0.0))
                 await rsi_strategy.update_position(symbol, False)
                 await risk_manager.clear_entry_price(symbol)
                 if risk_signal == "STOP_LOSS" and net_pnl < 0:
@@ -171,6 +174,8 @@ async def dummy_strategy_callback(data: Dict[str, Any]):
                     pnl_usd=net_pnl,
                     pnl_pct=net_pnl_pct,
                     exit_reason=risk_signal,
+                    mfe_pct=exit_mfe_pct,
+                    mae_pct=exit_mae_pct,
                 )
                 logger.info(
                     f"RISK | Exit Order Successful: {order.get('orderId')} "
@@ -295,6 +300,13 @@ async def dummy_strategy_callback(data: Dict[str, Any]):
                             f"CORRELATION GUARD | {symbol} BUY skipped: {losing_sym} is currently open in floating loss "
                             f"without Break-Even lock. Waiting for recovery or BE lock before adding exposure."
                         )
+                        await experience_memory.record_veto(
+                            symbol=symbol,
+                            veto_reason="CORRELATION_GUARD",
+                            price=close_price,
+                            rsi=rsi,
+                            details=f"Blocked by losing position {losing_sym}",
+                        )
                         return
                     pos_mult = rsi_strategy.get_position_multiplier(symbol) if hasattr(rsi_strategy, "get_position_multiplier") else 1.0
 
@@ -302,6 +314,13 @@ async def dummy_strategy_callback(data: Dict[str, Any]):
                     if obi < -0.35:
                         logger.info(
                             f"OBI VETO | {symbol} BUY blocked by heavy Ask Wall in Order Book (OBI={obi:.2f} < -0.35)"
+                        )
+                        await experience_memory.record_veto(
+                            symbol=symbol,
+                            veto_reason="OBI_VETO",
+                            price=close_price,
+                            rsi=rsi,
+                            details=f"OBI={obi:.2f} < -0.35",
                         )
                         try:
                             from app.core.metrics import trading_ml_vetoes_total
@@ -434,14 +453,22 @@ async def dummy_strategy_callback(data: Dict[str, Any]):
                             reference_high=ref_high_final,
                         )
 
-                        # Record real-trade entry experience snapshot for ML feedback loop
+                        # Record real-trade entry experience snapshot for ML feedback loop & 30-day telemetry
                         try:
                             from app.services.ml.feature_engineering import extract_features
+                            from app.services.ml.predictor import ml_predictor
                             from app.services.multi_timeframe import multi_tf_manager
                             from app.services.regime_service import regime_service
+                            from app.services.strategy_factory import strategy_manager
                             ml_sym_data = multi_tf_manager.get_ml_symbol_data(symbol)
                             entry_feats = extract_features(ml_sym_data) if (ml_sym_data and ml_sym_data.closes and len(ml_sym_data.closes) >= 50) else None
                             cur_regime = str(regime_service.current_regimes.get(symbol, "Unknown"))
+                            strat_name = strategy_manager.get_strategy(symbol).__class__.__name__
+                            pred_info = getattr(ml_predictor, "latest_predictions", {}).get(symbol, {}) if hasattr(ml_predictor, "latest_predictions") else {}
+                            probs = pred_info.get("probabilities", {}) if isinstance(pred_info, dict) else {}
+                            entry_adx = s_data_buy.get_adx() if (s_data_buy and hasattr(s_data_buy, "get_adx")) else None
+                            exec_type = str(order.get("_execution_type") or order.get("type") or "MARKET").upper()
+                            slip_pct = ((entry_p - close_price) / close_price) * 100.0 if close_price > 0 else 0.0
                             await experience_memory.record_entry(
                                 symbol=symbol,
                                 order_id=order.get("orderId"),
@@ -449,6 +476,12 @@ async def dummy_strategy_callback(data: Dict[str, Any]):
                                 entry_rsi=rsi,
                                 regime=cur_regime,
                                 features=entry_feats,
+                                strategy_name=strat_name,
+                                ml_prob_tp=probs.get("BUY") or probs.get("TP"),
+                                ml_prob_sl=probs.get("SELL") or probs.get("SL"),
+                                entry_adx=entry_adx,
+                                execution_type=exec_type,
+                                slippage_pct=slip_pct,
                             )
                         except Exception as exp_err:
                             logger.debug(f"EXPERIENCE | Entry snapshot skipped for {symbol}: {exp_err}")
@@ -459,6 +492,9 @@ async def dummy_strategy_callback(data: Dict[str, Any]):
 
                         await rsi_strategy.update_position(symbol, True)
                     else:
+                        pos_meta_sell = risk_manager.position_data.get(symbol, {})
+                        sell_mfe_pct = float(pos_meta_sell.get("mfe_pct", 0.0))
+                        sell_mae_pct = float(pos_meta_sell.get("mae_pct", 0.0))
                         exec_price = _extract_order_fill_price(order, close_price)
                         exec_qty = float(order.get("executedQty", quantity))
                         gross_pnl, total_fees, net_pnl = risk_manager.calculate_net_trade_pnl(entry_p_before, exec_price, exec_qty)
@@ -474,6 +510,8 @@ async def dummy_strategy_callback(data: Dict[str, Any]):
                             pnl_usd=net_pnl,
                             pnl_pct=net_pnl_pct,
                             exit_reason="STRATEGY_SELL",
+                            mfe_pct=sell_mfe_pct,
+                            mae_pct=sell_mae_pct,
                         )
 
                         quote_asset = "USDC" if "USDC" in symbol else "USDT"
@@ -883,6 +921,31 @@ async def background_daily_briefing_task():
     last_eod_published: str = ""
     await asyncio.sleep(10)
 
+    async def _capture_equity_snapshot(date_str: str) -> None:
+        try:
+            wallet = await binance_client.get_wallet_portfolio()
+            total_usd = float(wallet.get("total_usd", 0.0) or 0.0)
+            usdc_free = 0.0
+            for a in wallet.get("assets", []):
+                if str(a.get("asset", "")).upper() in ("USDC", "USDT"):
+                    usdc_free += float(a.get("usd_value", 0.0) or 0.0)
+            pos_val = max(0.0, total_usd - usdc_free)
+            open_cnt = len(risk_manager.entry_prices)
+            btc_data_s = get_symbol_data("BTCUSDC")
+            btc_p = float(btc_data_s.closes[-1]) if (btc_data_s and btc_data_s.closes) else 0.0
+            await experience_memory.record_daily_equity_snapshot(
+                snapshot_date=date_str,
+                bot_name="classic",
+                total_wallet_usd=total_usd,
+                usdc_free_usd=usdc_free,
+                positions_value_usd=pos_val,
+                open_positions_count=open_cnt,
+                realized_pnl_today=float(risk_manager.daily_pnl or 0.0),
+                btc_price=btc_p,
+            )
+        except Exception as eq_err:
+            logger.warning(f"EQUITY SNAPSHOT | Capture skipped for {date_str}: {eq_err}")
+
     # Seed initial wall on startup if empty (yesterday + today) so the News Wall is immediately useful
     try:
         existing = await list_briefings(limit=5)
@@ -894,6 +957,7 @@ async def background_daily_briefing_task():
             await generate_daily_briefing(yest_str)
         if today_str not in existing_dates:
             await generate_daily_briefing(today_str)
+        await _capture_equity_snapshot(today_str)
     except Exception as e:
         logger.warning(f"BRIEFING | Startup seed error: {e}")
 
@@ -904,6 +968,7 @@ async def background_daily_briefing_task():
             today_str = now_col.strftime("%Y-%m-%d")
             if now_col.hour == 23 and now_col.minute >= 55 and last_eod_published != today_str:
                 await generate_daily_briefing(today_str)
+                await _capture_equity_snapshot(today_str)
                 last_eod_published = today_str
         except asyncio.CancelledError:
             raise

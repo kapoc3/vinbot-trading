@@ -131,6 +131,8 @@ class RiskManager:
             "entry_be_locked": False,
             "early_be_locked": False,
             "reference_high": float(reference_high or 0.0),
+            "mfe_pct": 0.0,
+            "mae_pct": 0.0,
             "entry_time": datetime.now(timezone.utc)
         }
         if is_recovery:
@@ -242,9 +244,12 @@ class RiskManager:
         # Evaluate TP based on net profit if ACCOUNT_FOR_FEES_IN_TP is enabled
         pnl_pct = net_pnl_pct if settings.ACCOUNT_FOR_FEES_IN_TP else gross_pnl_pct
 
-        # 0. Update current price in position data for time exit calculation
+        # 0. Update current price and track MFE/MAE excursions for 30-day telemetry
         if symbol in self.position_data:
-            self.position_data[symbol]["current_price"] = current_price
+            meta_ref = self.position_data[symbol]
+            meta_ref["current_price"] = current_price
+            meta_ref["mfe_pct"] = max(float(meta_ref.get("mfe_pct", 0.0)), float(gross_pnl_pct))
+            meta_ref["mae_pct"] = min(float(meta_ref.get("mae_pct", 0.0)), float(gross_pnl_pct))
 
         # 1. Check Hard Stop Loss / Locked Break-Even Stop (dynamic price) - Unconditional exit
         sl_price = float(pos_meta.get("sl_price", 0.0))
