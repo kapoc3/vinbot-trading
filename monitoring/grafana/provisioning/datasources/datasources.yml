@@ -15,6 +15,13 @@ datasources:
     editable: false
 
   - name: SQLite
+    type: frser-sqlite-datasource
+    access: proxy
+    editable: false
+    jsonData:
+      path: /var/lib/grafana/data/vinbot_classic.db
+
+  - name: SQLite Classic
     uid: sqlite-classic
     type: frser-sqlite-datasource
     access: proxy
