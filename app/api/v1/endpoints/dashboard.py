@@ -1262,8 +1262,12 @@ async def buy_position(payload: ManualBuyRequest, username: str = Depends(verify
         exec_price = _extract_fill_price(order, live_price)
         exec_qty = float(order.get("executedQty", quantity))
 
-        # 4. Register position in RiskManager so Auto-BE, TP1, Trailing TP & SL protect it automatically
+        # 4. Register position in RiskManager and tag as manual for auto-exit above initial investment
         await risk_manager.set_entry_price(symbol, exec_price, exec_qty)
+        if symbol in risk_manager.position_data:
+            risk_manager.position_data[symbol]["is_manual"] = True
+            from app.services.persistence import persistence as _pers
+            await _pers.set_state(f"{symbol.lower()}_pos_meta", risk_manager.position_data[symbol])
         await current_strategy.update_position(symbol, True)
 
         # Invalidate dashboard cache so UI refreshes immediately

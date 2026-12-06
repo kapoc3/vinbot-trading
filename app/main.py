@@ -999,6 +999,142 @@ async def background_news_radar_task():
         await asyncio.sleep(900)  # Every 15 minutes
 
 
+async def background_manual_position_exit_task():
+    """
+    Monitors manual positions (any open position on non-Classic symbols like XRPUSDC
+    or explicitly flagged is_manual=True) every 15 seconds on Classic host.
+    Automatically sells at MARKET as soon as net proceeds after round-trip Binance
+    fees strictly exceed the initial investment (net_pnl > 0.0).
+    """
+    if settings.ENABLE_MARKET_SCANNER:
+        return
+
+    from datetime import datetime, timezone
+    await asyncio.sleep(15)
+    classic_syms = {s.strip().upper() for s in settings.TRADING_SYMBOLS.split(",") if s.strip()}
+    last_heartbeat: Dict[str, float] = {}
+
+    while True:
+        try:
+            open_entries = list(risk_manager.entry_prices.items())
+            for sym, entry_p in open_entries:
+                if not entry_p or entry_p <= 0:
+                    continue
+                meta = risk_manager.position_data.get(sym, {})
+                is_manual = bool(meta.get("is_manual", False)) or (sym.upper() not in classic_syms)
+                if not is_manual:
+                    continue
+
+                qty = float(meta.get("current_qty", 0.0) or 0.0)
+                if qty <= 0:
+                    continue
+
+                try:
+                    ticker = await binance_client.get_symbol_ticker(sym)
+                    live_price = float(ticker.get("price", 0.0) or 0.0)
+                except Exception as tk_err:
+                    logger.debug(f"MANUAL MONITOR | Could not fetch ticker for {sym}: {tk_err}")
+                    continue
+
+                if live_price <= 0:
+                    continue
+
+                # Update MFE/MAE on the manual position
+                gross_pct = ((live_price - entry_p) / entry_p) * 100.0
+                meta["current_price"] = live_price
+                meta["mfe_pct"] = max(float(meta.get("mfe_pct", 0.0)), gross_pct)
+                meta["mae_pct"] = min(float(meta.get("mae_pct", 0.0)), gross_pct)
+
+                gross_pnl, total_fees, net_pnl = risk_manager.calculate_net_trade_pnl(entry_p, live_price, qty)
+                fee_factor = float(getattr(settings, "ROUND_TRIP_FEE_FACTOR", 1.002004))
+                target_be_price = entry_p * fee_factor
+
+                now_ts = datetime.now(timezone.utc).timestamp()
+                if (now_ts - last_heartbeat.get(sym, 0.0)) >= 300:
+                    last_heartbeat[sym] = now_ts
+                    logger.info(
+                        f"MANUAL MONITOR | Watching {sym} ({qty} @ ${entry_p:.4f}): "
+                        f"Live=${live_price:.4f} vs Target Net>0 (${target_be_price:.4f}) | "
+                        f"Est. Net PnL=${net_pnl:+.4f} USD"
+                    )
+
+                # Trigger auto-sell as soon as net proceeds strictly beat initial investment (net_pnl > 0.0)
+                if net_pnl > 0.0:
+                    quote_asset = "USDC" if sym.endswith("USDC") else "USDT"
+                    base_asset = sym[:-len(quote_asset)] if sym.endswith(quote_asset) else sym.replace("USDC", "").replace("USDT", "")
+                    bal = await binance_client.get_asset_balance(base_asset)
+                    free_base = float(bal.get("free", 0.0) or 0.0)
+                    raw_sell_qty = min(qty, free_base) if free_base > 0 else 0.0
+                    lot_info = await binance_client.get_exchange_info(sym)
+                    step_size = float(lot_info.get("stepSize", 0.000001))
+                    sell_qty = binance_client.round_step(raw_sell_qty, step_size)
+
+                    if sell_qty <= 0 or (sell_qty * live_price) < 5.0:
+                        logger.warning(
+                            f"MANUAL MONITOR | {sym} passed initial investment (Net=${net_pnl:+.4f}) "
+                            f"but free balance ({free_base} {base_asset}) is below Binance min notional. Skipping."
+                        )
+                        continue
+
+                    logger.info(
+                        f"MANUAL AUTO-SELL | 🎯 {sym} surpassed initial investment! "
+                        f"Live=${live_price:.4f} > Target=${target_be_price:.4f} (Est. Net=${net_pnl:+.4f}). "
+                        f"Selling {sell_qty} {sym} at MARKET..."
+                    )
+                    order = await trading_engine.execute_order(
+                        symbol=sym,
+                        side="SELL",
+                        quantity=sell_qty,
+                        rsi=None,
+                        current_price=live_price,
+                        notify=False,
+                    )
+                    if order:
+                        exec_price = _extract_order_fill_price(order, live_price)
+                        exec_qty = float(order.get("executedQty", sell_qty))
+                        g_pnl, t_fees, n_pnl = risk_manager.calculate_net_trade_pnl(entry_p, exec_price, exec_qty)
+                        n_pnl_pct = (n_pnl / (entry_p * exec_qty)) * 100.0 if (entry_p * exec_qty) > 0 else 0.0
+                        exit_mfe = float(meta.get("mfe_pct", 0.0))
+                        exit_mae = float(meta.get("mae_pct", 0.0))
+
+                        await risk_manager.update_daily_pnl(n_pnl)
+                        await rsi_strategy.update_position(sym, False)
+                        await risk_manager.clear_entry_price(sym)
+                        await experience_memory.record_exit(
+                            symbol=sym,
+                            exit_price=exec_price,
+                            pnl_usd=n_pnl,
+                            pnl_pct=n_pnl_pct,
+                            exit_reason="MANUAL_PROFIT_EXIT",
+                            mfe_pct=exit_mfe,
+                            mae_pct=exit_mae,
+                        )
+                        bal_q = await binance_client.get_asset_balance(quote_asset)
+                        cur_bal = float(bal_q.get("free", 0.0) or 0.0)
+                        await notification_service.notify_trade_closed(
+                            signal="MANUAL_PROFIT_EXIT",
+                            symbol=sym,
+                            entry_price=entry_p,
+                            exit_price=exec_price,
+                            qty=exec_qty,
+                            pnl_pct=n_pnl_pct,
+                            pnl_usd=n_pnl,
+                            daily_pnl=risk_manager.daily_pnl,
+                            balance=cur_bal,
+                            quote_asset=quote_asset,
+                            fee_usd=t_fees,
+                        )
+                        logger.info(
+                            f"MANUAL AUTO-SELL | ✅ Closed {sym} @ ${exec_price:.4f} "
+                            f"(Net: ${n_pnl:+.4f} USD / {n_pnl_pct:+.2f}%, Fees: ${t_fees:.4f})"
+                        )
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            logger.error(f"Error in background_manual_position_exit_task: {e}")
+        await asyncio.sleep(15)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logger.info("Application starting up...")
@@ -1014,6 +1150,7 @@ async def lifespan(app: FastAPI):
     scanner_task = asyncio.create_task(background_market_scanner_task())
     briefing_task = asyncio.create_task(background_daily_briefing_task())
     news_radar_task = asyncio.create_task(background_news_radar_task())
+    manual_exit_task = asyncio.create_task(background_manual_position_exit_task())
     yield
     # Shutdown
     logger.info("Application shutting down...")
@@ -1026,6 +1163,7 @@ async def lifespan(app: FastAPI):
     scanner_task.cancel()
     briefing_task.cancel()
     news_radar_task.cancel()
+    manual_exit_task.cancel()
     for sym_task in list(active_stream_tasks.values()):
         sym_task.cancel()
     active_stream_tasks.clear()

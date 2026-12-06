@@ -125,6 +125,21 @@ services:
       - loki
     restart: always
 
+  ngrok:
+    image: ngrok/ngrok:latest
+    container_name: vinbot-ngrok
+    profiles: ["ngrok"]
+    command:
+      - "http"
+      - "frontend:80"
+    env_file:
+      - .env
+    ports:
+      - "4040:4040"
+    depends_on:
+      - frontend
+    restart: unless-stopped
+
 volumes:
   prometheus_data:
   grafana_data:
