@@ -911,6 +911,29 @@ async def background_daily_briefing_task():
             logger.error(f"Error in background_daily_briefing_task: {e}")
 
 
+async def background_news_radar_task():
+    """
+    Runs every 15 minutes on Classic host in SHADOW / INFORMATIVE mode:
+    scans crypto RSS news + Fear & Greed + Binance Futures Funding/OI,
+    evaluates crash risk with local Ollama (or heuristic fallback), and logs
+    events to SQLite + bot.log for future shield accuracy evaluation.
+    """
+    if settings.ENABLE_MARKET_SCANNER:
+        return
+
+    from app.services.news_radar import run_news_radar_scan
+
+    await asyncio.sleep(20)
+    while True:
+        try:
+            await run_news_radar_scan()
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            logger.error(f"Error in background_news_radar_task: {e}")
+        await asyncio.sleep(900)  # Every 15 minutes
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logger.info("Application starting up...")
@@ -925,6 +948,7 @@ async def lifespan(app: FastAPI):
     ml_retrain_task = asyncio.create_task(background_ml_retrain_task())
     scanner_task = asyncio.create_task(background_market_scanner_task())
     briefing_task = asyncio.create_task(background_daily_briefing_task())
+    news_radar_task = asyncio.create_task(background_news_radar_task())
     yield
     # Shutdown
     logger.info("Application shutting down...")
@@ -936,6 +960,7 @@ async def lifespan(app: FastAPI):
     ml_retrain_task.cancel()
     scanner_task.cancel()
     briefing_task.cancel()
+    news_radar_task.cancel()
     for sym_task in list(active_stream_tasks.values()):
         sym_task.cancel()
     active_stream_tasks.clear()

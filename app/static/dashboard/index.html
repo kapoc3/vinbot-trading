@@ -799,9 +799,26 @@
                 </div>
 
                 <!-- ====================================================================
-             TAB 8: MURO DE NOTICIAS (BOLETÍN DIARIO AUTOMÁTICO)
+             TAB 8: MURO DE NOTICIAS (RADAR IA + BOLETÍN DIARIO AUTOMÁTICO)
              ==================================================================== -->
                 <div class="tab-pane" id="tab-news">
+                    <!-- Radar de Noticias & Derivados (Modo Observación / Shadow Log) -->
+                    <section class="section-container glass" style="margin-bottom: 1.25rem;">
+                        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem; flex-wrap: wrap; gap: 0.75rem;">
+                            <div>
+                                <h2 style="margin-bottom: 0.2rem; border-left: 4px solid #f59e0b; padding-left: 0.75rem;">📡 Radar IA de Noticias & Derivados</h2>
+                                <span style="font-size: 0.8rem; color: var(--text-secondary); padding-left: 0.75rem;">RSS Cripto + Fear & Greed + Funding/OI Binance + Ollama cada 15 min (registro histórico para evaluar escudo)</span>
+                            </div>
+                            <div style="display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap;">
+                                <span style="font-size: 0.74rem; padding: 4px 10px; border-radius: 999px; background: rgba(245, 158, 11, 0.16); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.35); font-weight: 700;">👁️ Modo Informativo (Log Activo)</span>
+                                <button type="button" id="btn-scan-news-radar" class="btn btn-secondary" style="padding: 0.45rem 0.9rem; font-size: 0.82rem;">📡 Escanear Ahora</button>
+                            </div>
+                        </div>
+                        <div id="news-radar-container">
+                            <div class="loading-placeholder" style="padding: 1rem;">Cargando radar de noticias y derivados...</div>
+                        </div>
+                    </section>
+
                     <section class="section-container glass">
                         <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.25rem; flex-wrap: wrap; gap: 0.75rem;">
                             <div>
@@ -1029,7 +1046,7 @@
     <!-- Floating Notification Container -->
     <div class="toast-container" id="toast-container"></div>
 
-    <script src="app.js?v=23"></script>
+    <script src="app.js?v=24"></script>
 </body>
 
 </html>

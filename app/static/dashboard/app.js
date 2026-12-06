@@ -2392,9 +2392,150 @@ async function triggerSellPosition(symbol, qty, currentPrice, pnlUsd) {
 window.triggerSellPosition = triggerSellPosition;
 
 // ==============================================================================
+// NEWS & DERIVATIVES AI RADAR (SHADOW / INFORMATIVE MODE)
+// ==============================================================================
+async function loadNewsRadar() {
+    const container = document.getElementById('news-radar-container');
+    if (!container) return;
+    try {
+        const resp = await fetch('/api/v1/dashboard/news-radar?limit=12');
+        if (resp.status === 401) return;
+        const data = await resp.json();
+        renderNewsRadar(data);
+    } catch (e) {
+        container.innerHTML = '<div class="loading-placeholder">No se pudo cargar el radar de noticias.</div>';
+    }
+}
+
+function renderNewsRadar(data) {
+    const container = document.getElementById('news-radar-container');
+    if (!container) return;
+    const latest = data && data.latest;
+    const stats = (data && data.stats) || {};
+    const history = (data && data.history) || [];
+
+    if (!latest) {
+        container.innerHTML = '<div class="loading-placeholder" style="padding: 1rem;">Aún no hay escaneos registrados. Haz clic en <strong>📡 Escanear Ahora</strong> o espera el primer ciclo automático (cada 15 min).</div>';
+        return;
+    }
+
+    const lvl = String(latest.risk_level || 'LOW').toUpperCase();
+    const riskStyles = {
+        LOW: { label: '🟢 RIESGO BAJO', bg: 'rgba(16, 185, 129, 0.16)', col: '#34d399', border: 'rgba(16, 185, 129, 0.4)' },
+        MEDIUM: { label: '🟡 RIESGO MODERADO', bg: 'rgba(245, 158, 11, 0.16)', col: '#fbbf24', border: 'rgba(245, 158, 11, 0.4)' },
+        HIGH: { label: '🟠 RIESGO ALTO (Veto Sombra)', bg: 'rgba(249, 115, 22, 0.18)', col: '#fb923c', border: 'rgba(249, 115, 22, 0.5)' },
+        CRITICAL: { label: '🔴 RIESGO CRÍTICO (Veto Sombra)', bg: 'rgba(239, 68, 68, 0.2)', col: '#f87171', border: 'rgba(239, 68, 68, 0.55)' },
+    };
+    const rStyle = riskStyles[lvl] || riskStyles.LOW;
+
+    const fgTxt = latest.fear_greed_value !== null && latest.fear_greed_value !== undefined
+        ? `${latest.fear_greed_value} (${latest.fear_greed_label || ''})`
+        : 'N/D';
+    const fundTxt = latest.funding_rate !== null && latest.funding_rate !== undefined
+        ? `${parseFloat(latest.funding_rate) >= 0 ? '+' : ''}${parseFloat(latest.funding_rate).toFixed(4)}%`
+        : 'N/D';
+    const oiTxt = latest.open_interest ? `${Number(latest.open_interest).toLocaleString('en-US', { maximumFractionDigits: 0 })} BTC` : 'N/D';
+    const btcTxt = latest.btc_price ? `$${Number(latest.btc_price).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : 'N/D';
+
+    const headlinesHtml = (latest.headlines || []).map(h => {
+        const imp = String(h.impact || 'NEUTRAL').toUpperCase();
+        const badge = imp === 'BEARISH'
+            ? '<span style="color:#f87171;font-weight:700;">🔴 BAJISTA</span>'
+            : (imp === 'BULLISH'
+                ? '<span style="color:#34d399;font-weight:700;">🟢 ALCISTA</span>'
+                : '<span style="color:#94a3b8;font-weight:700;">⚪ NEUTRAL</span>');
+        const titleNode = h.link
+            ? `<a href="${h.link}" target="_blank" rel="noopener noreferrer" style="color:#e2e8f0;text-decoration:none;">${h.title}</a>`
+            : `<span style="color:#e2e8f0;">${h.title}</span>`;
+        return `<li style="margin-bottom:0.35rem;font-size:0.82rem;line-height:1.45;">${badge} <span style="color:#60a5fa;font-size:0.75rem;">[${h.source || 'Crypto'}]</span> ${titleNode}</li>`;
+    }).join('');
+
+    const recentLogHtml = history.slice(0, 6).map(h => {
+        const vTag = h.would_veto ? '<span style="color:#f87171;font-weight:700;">SÍ</span>' : '<span style="color:#94a3b8;">NO</span>';
+        return `<tr style="border-top:1px solid rgba(255,255,255,0.05);">
+            <td style="padding:4px 6px;color:#94a3b8;">${h.timestamp_col || h.timestamp}</td>
+            <td style="padding:4px 6px;font-weight:700;">${h.risk_level} (${h.crash_risk_score}/100)</td>
+            <td style="padding:4px 6px;">${vTag}</td>
+            <td style="padding:4px 6px;">$${Number(h.btc_price || 0).toLocaleString('en-US', { maximumFractionDigits: 0 })}</td>
+            <td style="padding:4px 6px;color:#94a3b8;">${h.ai_engine || ''}</td>
+        </tr>`;
+    }).join('');
+
+    const evalTxt = stats.shadow_evaluated > 0
+        ? `${stats.shadow_hits}/${stats.shadow_evaluated} aciertos (${Math.round((stats.shadow_hits / stats.shadow_evaluated) * 100)}%)`
+        : 'Recolectando datos';
+
+    container.innerHTML = `
+        <div style="padding: 1rem 1.15rem; border-radius: 12px; background: rgba(15, 23, 42, 0.62); border: 1px solid ${rStyle.border};">
+            <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.6rem; margin-bottom: 0.75rem;">
+                <div style="display: flex; align-items: center; gap: 0.55rem; flex-wrap: wrap;">
+                    <span style="font-size: 0.8rem; font-weight: 800; color: ${rStyle.col}; background: ${rStyle.bg}; padding: 4px 10px; border-radius: 999px;">${rStyle.label}</span>
+                    <span style="font-size: 0.85rem; font-weight: 800; color: #ffffff;">Score Caída: ${latest.crash_risk_score}/100</span>
+                    <span style="font-size: 0.74rem; color: #93c5fd; background: rgba(59,130,246,0.14); padding: 2px 8px; border-radius: 6px;">Motor: ${latest.ai_engine || 'heuristic'}</span>
+                </div>
+                <span style="font-size: 0.74rem; color: var(--text-secondary);">Último escaneo: ${latest.timestamp_col || latest.timestamp}</span>
+            </div>
+
+            <p style="font-size: 0.88rem; color: #e2e8f0; line-height: 1.5; margin-bottom: 0.85rem;">${latest.summary_es || ''}</p>
+
+            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 0.6rem; margin-bottom: 0.9rem;">
+                <div style="padding: 0.55rem 0.7rem; border-radius: 8px; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.07);">
+                    <div style="font-size: 0.7rem; color: var(--text-secondary);">Fear & Greed</div>
+                    <div style="font-size: 0.86rem; font-weight: 700; color: #fbbf24;">${fgTxt}</div>
+                </div>
+                <div style="padding: 0.55rem 0.7rem; border-radius: 8px; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.07);">
+                    <div style="font-size: 0.7rem; color: var(--text-secondary);">BTC Funding Rate</div>
+                    <div style="font-size: 0.86rem; font-weight: 700; color: #60a5fa;">${fundTxt}</div>
+                </div>
+                <div style="padding: 0.55rem 0.7rem; border-radius: 8px; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.07);">
+                    <div style="font-size: 0.7rem; color: var(--text-secondary);">BTC Open Interest</div>
+                    <div style="font-size: 0.86rem; font-weight: 700; color: #c084fc;">${oiTxt}</div>
+                </div>
+                <div style="padding: 0.55rem 0.7rem; border-radius: 8px; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.07);">
+                    <div style="font-size: 0.7rem; color: var(--text-secondary);">BTC Spot/Mark</div>
+                    <div style="font-size: 0.86rem; font-weight: 700; color: #ffffff;">${btcTxt}</div>
+                </div>
+                <div style="padding: 0.55rem 0.7rem; border-radius: 8px; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.07);">
+                    <div style="font-size: 0.7rem; color: var(--text-secondary);">Log Sombra (${stats.total_scans || 0} escaneos)</div>
+                    <div style="font-size: 0.82rem; font-weight: 700; color: #34d399;">${stats.shadow_vetos || 0} vetos • ${evalTxt}</div>
+                </div>
+            </div>
+
+            ${headlinesHtml ? `<div style="margin-bottom: 0.85rem;"><div style="font-size: 0.75rem; font-weight: 700; color: #94a3b8; margin-bottom: 0.4rem; text-transform: uppercase;">Titulares Analizados</div><ul style="margin: 0; padding-left: 1.15rem;">${headlinesHtml}</ul></div>` : ''}
+
+            ${recentLogHtml ? `<details style="font-size: 0.76rem; color: #cbd5e1;"><summary style="cursor:pointer;color:#93c5fd;font-weight:700;">📋 Ver historial reciente del log sombra (${history.length} registros)</summary><table style="width:100%;border-collapse:collapse;margin-top:0.5rem;"><thead><tr style="text-align:left;color:#94a3b8;"><th>Hora COL</th><th>Nivel / Score</th><th>Bloquearía</th><th>BTC</th><th>Motor</th></tr></thead><tbody>${recentLogHtml}</tbody></table></details>` : ''}
+        </div>
+    `;
+}
+
+const btnScanNewsRadar = document.getElementById('btn-scan-news-radar');
+if (btnScanNewsRadar) {
+    btnScanNewsRadar.addEventListener('click', async () => {
+        btnScanNewsRadar.disabled = true;
+        btnScanNewsRadar.textContent = '⏳ Escaneando IA...';
+        try {
+            const resp = await fetch('/api/v1/dashboard/news-radar/scan', { method: 'POST' });
+            const data = await resp.json();
+            if (resp.ok && data.status === 'success') {
+                renderNewsRadar(data);
+                showToast('📡 Radar Actualizado', `Nivel ${data.latest?.risk_level || ''} (${data.latest?.crash_risk_score || 0}/100) guardado en log sombra.`);
+            } else {
+                alert('Error ejecutando el radar de noticias.');
+            }
+        } catch (err) {
+            alert(`Error de red: ${err.message}`);
+        } finally {
+            btnScanNewsRadar.disabled = false;
+            btnScanNewsRadar.textContent = '📡 Escanear Ahora';
+        }
+    });
+}
+
+// ==============================================================================
 // DAILY NEWS WALL (MURO DE NOTICIAS / BOLETÍN DIARIO AUTOMÁTICO)
 // ==============================================================================
 async function loadNewsWall() {
+    loadNewsRadar();
     const container = document.getElementById('news-feed-container');
     if (!container) return;
     try {

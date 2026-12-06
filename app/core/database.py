@@ -112,6 +112,26 @@ class Database:
                 created_at DATETIME DEFAULT CURRENT_TIMESTAMP
             )
         """)
+        await self.connection.execute("""
+            CREATE TABLE IF NOT EXISTS news_risk_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
+                risk_level TEXT NOT NULL,
+                crash_risk_score INTEGER NOT NULL DEFAULT 0,
+                would_veto INTEGER NOT NULL DEFAULT 0,
+                btc_price REAL DEFAULT 0.0,
+                fear_greed_value INTEGER,
+                fear_greed_label TEXT,
+                funding_rate REAL,
+                open_interest REAL,
+                ai_engine TEXT DEFAULT 'heuristic',
+                summary_es TEXT NOT NULL,
+                headlines_json TEXT NOT NULL
+            )
+        """)
+        await self.connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_news_risk_time ON news_risk_events(timestamp DESC)"
+        )
         await self.connection.commit()
 
 # Global database instance
