@@ -1512,7 +1512,7 @@ async def trigger_news_radar_scan(username: str = Depends(verify_session)):
     """Run an immediate on-demand News + Derivatives AI risk radar scan (shadow/informative mode)."""
     try:
         from app.services.news_radar import run_news_radar_scan, get_news_radar_overview
-        latest = await run_news_radar_scan()
+        latest = await run_news_radar_scan(ollama_timeout=15.0)
         overview = await asyncio.to_thread(get_news_radar_overview, 20)
         return {"status": "success", "scanned": latest, **overview}
     except Exception as e:

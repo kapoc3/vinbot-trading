@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import httpx
 
 from app.core.config import get_settings
+from app.core.database import db
 from app.services.ai_chat_service import ai_chat_service
 
 logger = logging.getLogger(__name__)
@@ -280,6 +281,7 @@ async def _evaluate_with_ollama(
     funding_pct: Optional[float],
     oi_btc: Optional[float],
     btc_price: Optional[float],
+    timeout_seconds: float = 35.0,
 ) -> Optional[Dict[str, Any]]:
     try:
         base_url = await ai_chat_service._resolve_base_url()
@@ -287,7 +289,7 @@ async def _evaluate_with_ollama(
             return None
 
         headlines_block = "\n".join(
-            f"- [{h['source']}] {h['title']}" for h in headlines[:12]
+            f"- [{h['source']}] {h['title']}" for h in headlines[:10]
         ) or "- Sin titulares disponibles"
 
         prompt = (
@@ -304,15 +306,12 @@ async def _evaluate_with_ollama(
             "{\n"
             '  "risk_level": "LOW" | "MEDIUM" | "HIGH" | "CRITICAL",\n'
             '  "crash_risk_score": entero entre 0 y 100,\n'
-            '  "summary_es": "Resumen profesional en español de 2 a 3 frases explicando el riesgo actual.",\n'
+            '  "summary_es": "Resumen profesional en español de 2 frases explicando el riesgo actual.",\n'
             '  "top_headlines": [\n'
-            '    {"source": "nombre", "title": "resumen corto en español del titular", "impact": "BEARISH" | "NEUTRAL" | "BULLISH"}\n'
+            '    {"source": "nombre", "title": "resumen corto en español", "impact": "BEARISH" | "NEUTRAL" | "BULLISH"}\n'
             "  ]\n"
             "}\n"
-            "Reglas estrictas:\n"
-            "- Solo usa HIGH (>=65) o CRITICAL (>=80) si hay noticias graves reales (hack, demanda regulatoria grave, "
-            "caída de stablecoin, pánico macro/Fed/CPI, quiebra o liquidaciones masivas).\n"
-            "- Incluye máximo 5 elementos en top_headlines.\n"
+            "Reglas: usa HIGH (>=65) o CRITICAL (>=80) solo ante noticias graves reales. Máximo 4 top_headlines.\n"
         )
 
         payload = {
@@ -323,10 +322,10 @@ async def _evaluate_with_ollama(
             ],
             "stream": False,
             "format": "json",
-            "options": {"temperature": 0.1, "num_predict": 420},
+            "options": {"temperature": 0.1, "num_predict": 260},
         }
 
-        async with httpx.AsyncClient(timeout=55.0) as client:
+        async with httpx.AsyncClient(timeout=timeout_seconds) as client:
             resp = await client.post(f"{base_url}/api/chat", json=payload)
             if resp.status_code != 200:
                 return None
@@ -386,32 +385,14 @@ async def _evaluate_with_ollama(
             "ai_engine": f"ollama:{settings.OLLAMA_MODEL}",
         }
     except Exception as e:
-        logger.warning(f"NEWS-RADAR | Ollama evaluation skipped, using heuristic fallback: {e}")
+        logger.warning(f"NEWS-RADAR | Ollama evaluation skipped, using heuristic fallback: {type(e).__name__}: {e}")
         return None
 
 
-def _persist_radar_event(record: Dict[str, Any]) -> None:
-    db_path = _get_classic_db_path()
-    conn = sqlite3.connect(db_path, timeout=10.0)
-    try:
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS news_risk_events (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
-                risk_level TEXT NOT NULL,
-                crash_risk_score INTEGER NOT NULL DEFAULT 0,
-                would_veto INTEGER NOT NULL DEFAULT 0,
-                btc_price REAL DEFAULT 0.0,
-                fear_greed_value INTEGER,
-                fear_greed_label TEXT,
-                funding_rate REAL,
-                open_interest REAL,
-                ai_engine TEXT DEFAULT 'heuristic',
-                summary_es TEXT NOT NULL,
-                headlines_json TEXT NOT NULL
-            )
-        """)
-        conn.execute(
+async def _persist_radar_event_async(record: Dict[str, Any]) -> None:
+    """Persist using the app's managed aiosqlite connection (avoids WAL lock/disk I/O conflicts)."""
+    if db.connection is not None:
+        await db.connection.execute(
             """
             INSERT INTO news_risk_events
                 (risk_level, crash_risk_score, would_veto, btc_price,
@@ -433,12 +414,44 @@ def _persist_radar_event(record: Dict[str, Any]) -> None:
                 json.dumps(record.get("headlines", []), ensure_ascii=False),
             ),
         )
-        conn.commit()
-    finally:
-        conn.close()
+        await db.connection.commit()
+        return
+
+    # Fallback if called outside FastAPI lifespan
+    def _sync_write():
+        conn = sqlite3.connect(_get_classic_db_path(), timeout=15.0)
+        try:
+            conn.execute("PRAGMA busy_timeout=10000;")
+            conn.execute(
+                """
+                INSERT INTO news_risk_events
+                    (risk_level, crash_risk_score, would_veto, btc_price,
+                     fear_greed_value, fear_greed_label, funding_rate, open_interest,
+                     ai_engine, summary_es, headlines_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    record["risk_level"],
+                    int(record["crash_risk_score"]),
+                    int(record["would_veto"]),
+                    float(record.get("btc_price") or 0.0),
+                    record.get("fear_greed_value"),
+                    record.get("fear_greed_label"),
+                    record.get("funding_rate"),
+                    record.get("open_interest"),
+                    record.get("ai_engine", "heuristic"),
+                    record["summary_es"],
+                    json.dumps(record.get("headlines", []), ensure_ascii=False),
+                ),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+    await asyncio.to_thread(_sync_write)
 
 
-async def run_news_radar_scan() -> Dict[str, Any]:
+async def run_news_radar_scan(ollama_timeout: float = 35.0) -> Dict[str, Any]:
     """
     Fetch live crypto news + Fear & Greed + Binance Futures derivatives,
     score crash risk with Ollama (or deterministic fallback), log in shadow mode,
@@ -462,6 +475,7 @@ async def run_news_radar_scan() -> Dict[str, Any]:
         funding_pct=funding_pct,
         oi_btc=oi_btc,
         btc_price=btc_price,
+        timeout_seconds=ollama_timeout,
     )
     if evaluation is None:
         evaluation = _heuristic_evaluate(
@@ -494,7 +508,7 @@ async def run_news_radar_scan() -> Dict[str, Any]:
         "mode": "SHADOW_INFORMATIVE",
     }
 
-    await asyncio.to_thread(_persist_radar_event, record)
+    await _persist_radar_event_async(record)
 
     emoji = {"LOW": "🟢", "MEDIUM": "🟡", "HIGH": "🟠", "CRITICAL": "🔴"}.get(risk_level, "⚪")
     veto_str = "YES (bloquearía compras)" if would_veto else "NO"
@@ -514,7 +528,8 @@ def get_news_radar_overview(limit: int = 20) -> Dict[str, Any]:
     if not os.path.exists(db_path):
         return {"mode": "SHADOW_INFORMATIVE", "latest": None, "history": [], "stats": {}}
 
-    conn = sqlite3.connect(db_path, timeout=10.0)
+    conn = sqlite3.connect(db_path, timeout=15.0)
+    conn.execute("PRAGMA busy_timeout=10000;")
     conn.row_factory = sqlite3.Row
     try:
         tbl = conn.execute(
