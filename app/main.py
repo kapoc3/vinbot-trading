@@ -923,7 +923,8 @@ async def background_daily_briefing_task():
 
     async def _capture_equity_snapshot(date_str: str) -> None:
         try:
-            wallet = await binance_client.get_wallet_portfolio()
+            from app.api.v1.endpoints.dashboard import _fetch_wallet_portfolio
+            wallet = await _fetch_wallet_portfolio()
             total_usd = float(wallet.get("total_usd", 0.0) or 0.0)
             usdc_free = 0.0
             for a in wallet.get("assets", []):
