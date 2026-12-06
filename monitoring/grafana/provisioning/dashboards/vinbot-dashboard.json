@@ -27,7 +27,7 @@
     {
       "datasource": {
         "type": "prometheus",
-        "uid": "Prometheus"
+        "uid": "PBFA97CFB590B2093"
       },
       "fieldConfig": {
         "defaults": {
@@ -100,7 +100,7 @@
         {
           "datasource": {
             "type": "prometheus",
-            "uid": "Prometheus"
+            "uid": "PBFA97CFB590B2093"
           },
           "editorMode": "code",
           "expr": "vinbot_rsi{job=~\"$job\", symbol=~\"$symbol\"}",
@@ -115,7 +115,7 @@
     {
       "datasource": {
         "type": "prometheus",
-        "uid": "Prometheus"
+        "uid": "PBFA97CFB590B2093"
       },
       "fieldConfig": {
         "defaults": {
@@ -165,7 +165,7 @@
         {
           "datasource": {
             "type": "prometheus",
-            "uid": "Prometheus"
+            "uid": "PBFA97CFB590B2093"
           },
           "editorMode": "code",
           "expr": "vinbot_pnl_daily{job=~\"$job\"}",
@@ -179,7 +179,7 @@
     {
       "datasource": {
         "type": "prometheus",
-        "uid": "Prometheus"
+        "uid": "PBFA97CFB590B2093"
       },
       "fieldConfig": {
         "defaults": {
@@ -256,7 +256,7 @@
         {
           "datasource": {
             "type": "prometheus",
-            "uid": "Prometheus"
+            "uid": "PBFA97CFB590B2093"
           },
           "editorMode": "code",
           "expr": "vinbot_pnl_daily{job=~\"$job\"}",
@@ -271,7 +271,7 @@
     {
       "datasource": {
         "type": "prometheus",
-        "uid": "Prometheus"
+        "uid": "PBFA97CFB590B2093"
       },
       "fieldConfig": {
         "defaults": {
@@ -316,7 +316,7 @@
         {
           "datasource": {
             "type": "prometheus",
-            "uid": "Prometheus"
+            "uid": "PBFA97CFB590B2093"
           },
           "editorMode": "code",
           "expr": "sum(vinbot_orders_total{job=~\"$job\"})",
@@ -330,7 +330,7 @@
     {
       "datasource": {
         "type": "prometheus",
-        "uid": "Prometheus"
+        "uid": "PBFA97CFB590B2093"
       },
       "fieldConfig": {
         "defaults": {
@@ -395,7 +395,7 @@
         {
           "datasource": {
             "type": "prometheus",
-            "uid": "Prometheus"
+            "uid": "PBFA97CFB590B2093"
           },
           "editorMode": "code",
           "expr": "vinbot_market_regime{job=~\"$job\", symbol=~\"$symbol\"}",
@@ -430,7 +430,7 @@
     {
       "datasource": {
         "type": "frser-sqlite-datasource",
-        "uid": "SQLite"
+        "uid": "sqlite-classic"
       },
       "fieldConfig": {
         "defaults": {
@@ -459,9 +459,9 @@
       },
       "gridPos": {
         "h": 8,
-        "w": 24,
+        "w": 12,
         "x": 0,
-        "y": 20
+        "y": 14
       },
       "id": 6,
       "options": {
@@ -481,14 +481,15 @@
         {
           "datasource": {
             "type": "frser-sqlite-datasource",
-            "uid": "SQLite"
+            "uid": "sqlite-classic"
           },
-          "editorMode": "code",
-          "rawSql": "SELECT symbol, side, price, quantity, rsi, timestamp FROM orders WHERE symbol LIKE '%' || '$symbol' || '%' OR '$symbol' = 'all' ORDER BY timestamp DESC",
+          "queryText": "SELECT timestamp AS Fecha, symbol AS Par, side AS Lado, ROUND(price, 4) AS Precio, ROUND(quantity, 5) AS Cantidad, ROUND(rsi, 2) AS RSI FROM orders ORDER BY timestamp DESC LIMIT 25;",
+          "rawQueryText": "SELECT timestamp AS Fecha, symbol AS Par, side AS Lado, ROUND(price, 4) AS Precio, ROUND(quantity, 5) AS Cantidad, ROUND(rsi, 2) AS RSI FROM orders ORDER BY timestamp DESC LIMIT 25;",
+          "queryType": "table",
           "refId": "A"
         }
       ],
-      "title": "Trade History (DB)",
+      "title": "Historial de Órdenes — Clásico (SQLite)",
       "type": "table"
     },
     {
@@ -503,13 +504,13 @@
       "title": "Binance Real Wallet Balance",
       "datasource": {
         "type": "prometheus",
-        "uid": "Prometheus"
+        "uid": "PBFA97CFB590B2093"
       },
       "targets": [
         {
           "datasource": {
             "type": "prometheus",
-            "uid": "Prometheus"
+            "uid": "PBFA97CFB590B2093"
           },
           "expr": "max(vinbot_wallet_balance)",
           "refId": "A"
@@ -563,13 +564,13 @@
       "title": "🧠 IA Local: Precisión Walk-Forward (CV) y Acierto en Vivo",
       "datasource": {
         "type": "prometheus",
-        "uid": "Prometheus"
+        "uid": "PBFA97CFB590B2093"
       },
       "targets": [
         {
           "datasource": {
             "type": "prometheus",
-            "uid": "Prometheus"
+            "uid": "PBFA97CFB590B2093"
           },
           "expr": "vinbot_ml_cv_accuracy{job=~\"$job\", symbol=~\"$symbol\"}",
           "legendFormat": "CV {{symbol}}",
@@ -578,7 +579,7 @@
         {
           "datasource": {
             "type": "prometheus",
-            "uid": "Prometheus"
+            "uid": "PBFA97CFB590B2093"
           },
           "expr": "vinbot_ml_live_accuracy{job=~\"$job\", symbol=~\"$symbol\"}",
           "legendFormat": "En Vivo {{symbol}}",
@@ -589,7 +590,9 @@
         "displayMode": "gradient",
         "orientation": "horizontal",
         "reduceOptions": {
-          "calcs": ["lastNotNull"],
+          "calcs": [
+            "lastNotNull"
+          ],
           "fields": "",
           "values": false
         },
@@ -604,9 +607,18 @@
           "thresholds": {
             "mode": "absolute",
             "steps": [
-              { "color": "red", "value": null },
-              { "color": "yellow", "value": 0.45 },
-              { "color": "green", "value": 0.55 }
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 0.45
+              },
+              {
+                "color": "green",
+                "value": 0.55
+              }
             ]
           }
         },
@@ -625,13 +637,13 @@
       "title": "🛡️ Aciertos IA Verificados vs Trampas Vetadas",
       "datasource": {
         "type": "prometheus",
-        "uid": "Prometheus"
+        "uid": "PBFA97CFB590B2093"
       },
       "targets": [
         {
           "datasource": {
             "type": "prometheus",
-            "uid": "Prometheus"
+            "uid": "PBFA97CFB590B2093"
           },
           "expr": "sum(vinbot_ml_live_evaluated_total{outcome=\"correct\"}) or vector(0)",
           "legendFormat": "Predicciones Acertadas",
@@ -640,7 +652,7 @@
         {
           "datasource": {
             "type": "prometheus",
-            "uid": "Prometheus"
+            "uid": "PBFA97CFB590B2093"
           },
           "expr": "sum(vinbot_ml_vetoes_total) or vector(0)",
           "legendFormat": "Trampas Vetadas (IA/OBI)",
@@ -653,7 +665,9 @@
         "justifyMode": "auto",
         "orientation": "horizontal",
         "reduceOptions": {
-          "calcs": ["lastNotNull"],
+          "calcs": [
+            "lastNotNull"
+          ],
           "fields": "",
           "values": false
         },
@@ -661,11 +675,16 @@
       },
       "fieldConfig": {
         "defaults": {
-          "color": { "mode": "thresholds" },
+          "color": {
+            "mode": "thresholds"
+          },
           "thresholds": {
             "mode": "absolute",
             "steps": [
-              { "color": "green", "value": null }
+              {
+                "color": "green",
+                "value": null
+              }
             ]
           }
         },
@@ -684,13 +703,13 @@
       "title": "⚖️ Order Book Imbalance (Top-20 Liquidez Binance)",
       "datasource": {
         "type": "prometheus",
-        "uid": "Prometheus"
+        "uid": "PBFA97CFB590B2093"
       },
       "targets": [
         {
           "datasource": {
             "type": "prometheus",
-            "uid": "Prometheus"
+            "uid": "PBFA97CFB590B2093"
           },
           "expr": "vinbot_orderbook_imbalance{job=~\"$job\", symbol=~\"$symbol\"}",
           "legendFormat": "OBI {{symbol}}",
@@ -701,7 +720,9 @@
         "displayMode": "lcd",
         "orientation": "horizontal",
         "reduceOptions": {
-          "calcs": ["lastNotNull"],
+          "calcs": [
+            "lastNotNull"
+          ],
           "fields": "",
           "values": false
         },
@@ -715,9 +736,18 @@
           "thresholds": {
             "mode": "absolute",
             "steps": [
-              { "color": "red", "value": null },
-              { "color": "yellow", "value": -0.2 },
-              { "color": "green", "value": 0.15 }
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": -0.2
+              },
+              {
+                "color": "green",
+                "value": 0.15
+              }
             ]
           }
         },
@@ -736,13 +766,13 @@
       "title": "🎯 Probabilidades Triple-Barrier en Vivo: P(Take Profit) vs P(Stop Loss)",
       "datasource": {
         "type": "prometheus",
-        "uid": "Prometheus"
+        "uid": "PBFA97CFB590B2093"
       },
       "targets": [
         {
           "datasource": {
             "type": "prometheus",
-            "uid": "Prometheus"
+            "uid": "PBFA97CFB590B2093"
           },
           "expr": "vinbot_ml_buy_prob{job=~\"$job\", symbol=~\"$symbol\"}",
           "legendFormat": "P(Take Profit) {{symbol}}",
@@ -751,7 +781,7 @@
         {
           "datasource": {
             "type": "prometheus",
-            "uid": "Prometheus"
+            "uid": "PBFA97CFB590B2093"
           },
           "expr": "vinbot_ml_sell_prob{job=~\"$job\", symbol=~\"$symbol\"}",
           "legendFormat": "P(Stop Loss) {{symbol}}",
@@ -785,13 +815,13 @@
       "title": "📈 Confianza IA & Multiplicador de Posición (Ensemble)",
       "datasource": {
         "type": "prometheus",
-        "uid": "Prometheus"
+        "uid": "PBFA97CFB590B2093"
       },
       "targets": [
         {
           "datasource": {
             "type": "prometheus",
-            "uid": "Prometheus"
+            "uid": "PBFA97CFB590B2093"
           },
           "expr": "vinbot_ml_confidence{job=~\"$job\", symbol=~\"$symbol\"}",
           "legendFormat": "Confianza IA {{symbol}}",
@@ -800,7 +830,7 @@
         {
           "datasource": {
             "type": "prometheus",
-            "uid": "Prometheus"
+            "uid": "PBFA97CFB590B2093"
           },
           "expr": "vinbot_position_multiplier{job=~\"$job\", symbol=~\"$symbol\"}",
           "legendFormat": "Multiplicador Tamaño {{symbol}}",
@@ -819,6 +849,172 @@
         },
         "overrides": []
       }
+    },
+    {
+      "id": 13,
+      "type": "table",
+      "title": "Historial de Órdenes — Scalper (SQLite)",
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "sqlite-scalper"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 42
+      },
+      "options": {
+        "showHeader": true
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "frser-sqlite-datasource",
+            "uid": "sqlite-scalper"
+          },
+          "queryText": "SELECT timestamp AS Fecha, symbol AS Par, side AS Lado, ROUND(price, 4) AS Precio, ROUND(quantity, 5) AS Cantidad, ROUND(rsi, 2) AS RSI FROM orders ORDER BY timestamp DESC LIMIT 25;",
+          "rawQueryText": "SELECT timestamp AS Fecha, symbol AS Par, side AS Lado, ROUND(price, 4) AS Precio, ROUND(quantity, 5) AS Cantidad, ROUND(rsi, 2) AS RSI FROM orders ORDER BY timestamp DESC LIMIT 25;",
+          "queryType": "table",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "type": "bargauge",
+      "title": "🎯 IA Local: Walk-Forward BUY WinRate por Par",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 42
+      },
+      "options": {
+        "displayMode": "gradient",
+        "orientation": "horizontal",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "min": 0,
+          "max": 1,
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "expr": "vinbot_ml_cv_buy_winrate{job=~\"$job\", symbol=~\"$symbol\"}",
+          "legendFormat": "{{job}} - {{symbol}}",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 15,
+      "type": "timeseries",
+      "title": "📡 Radar IA de Noticias — Score de Caída vs Fear & Greed",
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "sqlite-classic"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 50
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "min": 0,
+          "max": 100
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "frser-sqlite-datasource",
+            "uid": "sqlite-classic"
+          },
+          "queryText": "SELECT CAST(strftime(\"%s\", timestamp) AS INTEGER) AS time, crash_risk_score AS \"Score Caída\", fear_greed_value AS \"Fear & Greed\" FROM news_risk_events ORDER BY id ASC;",
+          "rawQueryText": "SELECT CAST(strftime(\"%s\", timestamp) AS INTEGER) AS time, crash_risk_score AS \"Score Caída\", fear_greed_value AS \"Fear & Greed\" FROM news_risk_events ORDER BY id ASC;",
+          "queryType": "table",
+          "timeColumns": [
+            "time"
+          ],
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 16,
+      "type": "timeseries",
+      "title": "💰 Curva de Equity Diario Total (USD)",
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "sqlite-classic"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 50
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "frser-sqlite-datasource",
+            "uid": "sqlite-classic"
+          },
+          "queryText": "SELECT CAST(strftime(\"%s\", snapshot_date || \" 23:55:00\") AS INTEGER) AS time, total_wallet_usd AS \"Wallet Total\", usdc_free_usd AS \"USDC Libre\", positions_value_usd AS \"En Posiciones\" FROM daily_equity_snapshots ORDER BY snapshot_date ASC;",
+          "rawQueryText": "SELECT CAST(strftime(\"%s\", snapshot_date || \" 23:55:00\") AS INTEGER) AS time, total_wallet_usd AS \"Wallet Total\", usdc_free_usd AS \"USDC Libre\", positions_value_usd AS \"En Posiciones\" FROM daily_equity_snapshots ORDER BY snapshot_date ASC;",
+          "queryType": "table",
+          "timeColumns": [
+            "time"
+          ],
+          "refId": "A"
+        }
+      ]
     }
   ],
   "schemaVersion": 38,
@@ -830,7 +1026,7 @@
         "current": {},
         "datasource": {
           "type": "prometheus",
-          "uid": "Prometheus"
+          "uid": "PBFA97CFB590B2093"
         },
         "definition": "label_values(up, job)",
         "hide": 0,
@@ -852,7 +1048,7 @@
         "current": {},
         "datasource": {
           "type": "prometheus",
-          "uid": "Prometheus"
+          "uid": "PBFA97CFB590B2093"
         },
         "definition": "label_values(vinbot_rsi{job=~\"$job\"}, symbol)",
         "hide": 0,
@@ -878,8 +1074,8 @@
     "to": "now"
   },
   "timepicker": {},
-  "timezone": "",
-  "title": "VinBot Dashboard",
+  "timezone": "America/Bogota",
+  "title": "VinBot — Operaciones & IA en Vivo",
   "uid": "vinbot_main",
   "version": 4,
   "weekStart": ""
