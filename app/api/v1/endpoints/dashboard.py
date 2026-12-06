@@ -1499,9 +1499,8 @@ async def get_broker_status(username: str = Depends(verify_session)):
 async def get_news_radar(limit: int = 20, username: str = Depends(verify_session)):
     """Return latest Crypto News + Derivatives AI risk radar and shadow-mode log history."""
     try:
-        import asyncio
         from app.services.news_radar import get_news_radar_overview
-        data = await asyncio.to_thread(get_news_radar_overview, limit)
+        data = await get_news_radar_overview(limit)
         return {"status": "success", **data}
     except Exception as e:
         logger.error(f"DASHBOARD | Error fetching news radar: {e}")
@@ -1512,10 +1511,9 @@ async def get_news_radar(limit: int = 20, username: str = Depends(verify_session
 async def trigger_news_radar_scan(username: str = Depends(verify_session)):
     """Run an immediate on-demand News + Derivatives AI risk radar scan (shadow/informative mode)."""
     try:
-        import asyncio
         from app.services.news_radar import run_news_radar_scan, get_news_radar_overview
         latest = await run_news_radar_scan(ollama_timeout=15.0)
-        overview = await asyncio.to_thread(get_news_radar_overview, 20)
+        overview = await get_news_radar_overview(20)
         return {"status": "success", "scanned": latest, **overview}
     except Exception as e:
         logger.error(f"DASHBOARD | Error running news radar scan: {e}")

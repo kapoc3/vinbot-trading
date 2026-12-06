@@ -459,7 +459,6 @@ async def dummy_strategy_callback(data: Dict[str, Any]):
                             from app.services.ml.predictor import ml_predictor
                             from app.services.multi_timeframe import multi_tf_manager
                             from app.services.regime_service import regime_service
-                            from app.services.strategy_factory import strategy_manager
                             ml_sym_data = multi_tf_manager.get_ml_symbol_data(symbol)
                             entry_feats = extract_features(ml_sym_data) if (ml_sym_data and ml_sym_data.closes and len(ml_sym_data.closes) >= 50) else None
                             cur_regime = str(regime_service.current_regimes.get(symbol, "Unknown"))

@@ -522,105 +522,101 @@ async def run_news_radar_scan(ollama_timeout: float = 35.0) -> Dict[str, Any]:
     return record
 
 
-def get_news_radar_overview(limit: int = 20) -> Dict[str, Any]:
-    """Return latest radar scan, recent history, and shadow-veto evaluation metrics."""
-    db_path = _get_classic_db_path()
-    if not os.path.exists(db_path):
+async def get_news_radar_overview(limit: int = 20) -> Dict[str, Any]:
+    """Return latest radar scan, recent history, and shadow-veto evaluation metrics via shared aiosqlite connection."""
+    if db.connection is None:
         return {"mode": "SHADOW_INFORMATIVE", "latest": None, "history": [], "stats": {}}
 
-    conn = sqlite3.connect(db_path, timeout=15.0)
-    conn.execute("PRAGMA busy_timeout=10000;")
-    conn.row_factory = sqlite3.Row
-    try:
-        tbl = conn.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name='news_risk_events'"
-        ).fetchone()
-        if not tbl:
-            return {"mode": "SHADOW_INFORMATIVE", "latest": None, "history": [], "stats": {}}
+    cur = await db.connection.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='news_risk_events'"
+    )
+    tbl = await cur.fetchone()
+    if not tbl:
+        return {"mode": "SHADOW_INFORMATIVE", "latest": None, "history": [], "stats": {}}
 
-        rows = conn.execute(
+    cur = await db.connection.execute(
+        """
+        SELECT id, timestamp, risk_level, crash_risk_score, would_veto, btc_price,
+               fear_greed_value, fear_greed_label, funding_rate, open_interest,
+               ai_engine, summary_es, headlines_json
+        FROM news_risk_events
+        ORDER BY id DESC
+        LIMIT ?
+        """,
+        (limit,),
+    )
+    rows = await cur.fetchall()
+
+    cur = await db.connection.execute(
+        """
+        SELECT COUNT(*) AS total_scans,
+               SUM(CASE WHEN would_veto = 1 THEN 1 ELSE 0 END) AS shadow_vetos,
+               AVG(crash_risk_score) AS avg_score
+        FROM news_risk_events
+        """
+    )
+    agg = await cur.fetchone()
+
+    shadow_eval = {"evaluated": 0, "btc_dropped_after": 0}
+    if rows and rows[0][5] and float(rows[0][5]) > 0:
+        latest_btc = float(rows[0][5])
+        cur = await db.connection.execute(
             """
-            SELECT id, timestamp, risk_level, crash_risk_score, would_veto, btc_price,
-                   fear_greed_value, fear_greed_label, funding_rate, open_interest,
-                   ai_engine, summary_es, headlines_json
-            FROM news_risk_events
-            ORDER BY id DESC
-            LIMIT ?
-            """,
-            (limit,),
-        ).fetchall()
-
-        agg = conn.execute(
+            SELECT btc_price FROM news_risk_events
+            WHERE would_veto = 1 AND btc_price > 0
+              AND timestamp <= datetime('now', '-45 minutes')
+            ORDER BY id DESC LIMIT 30
             """
-            SELECT COUNT(*) AS total_scans,
-                   SUM(CASE WHEN would_veto = 1 THEN 1 ELSE 0 END) AS shadow_vetos,
-                   AVG(crash_risk_score) AS avg_score
-            FROM news_risk_events
-            """
-        ).fetchone()
+        )
+        veto_rows = await cur.fetchall()
+        for vr in veto_rows:
+            shadow_eval["evaluated"] += 1
+            if latest_btc < float(vr[0]):
+                shadow_eval["btc_dropped_after"] += 1
 
-        # Simple shadow evaluation: compare BTC price at past would_veto=1 events vs current BTC price
-        shadow_eval = {"evaluated": 0, "btc_dropped_after": 0}
-        if rows and rows[0]["btc_price"] and float(rows[0]["btc_price"]) > 0:
-            latest_btc = float(rows[0]["btc_price"])
-            veto_rows = conn.execute(
-                """
-                SELECT btc_price FROM news_risk_events
-                WHERE would_veto = 1 AND btc_price > 0
-                  AND timestamp <= datetime('now', '-45 minutes')
-                ORDER BY id DESC LIMIT 30
-                """
-            ).fetchall()
-            for vr in veto_rows:
-                shadow_eval["evaluated"] += 1
-                if latest_btc < float(vr["btc_price"]):
-                    shadow_eval["btc_dropped_after"] += 1
+    history: List[Dict[str, Any]] = []
+    latest: Optional[Dict[str, Any]] = None
+    for idx, r in enumerate(rows):
+        ts_str = str(r[1] or "")
+        ts_col = ts_str
+        try:
+            dt_utc = datetime.strptime(ts_str[:19], "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+            ts_col = dt_utc.astimezone(COL_TZ).strftime("%Y-%m-%d %H:%M COL")
+        except Exception:
+            pass
 
-        history: List[Dict[str, Any]] = []
-        latest: Optional[Dict[str, Any]] = None
-        for idx, r in enumerate(rows):
-            ts_str = str(r["timestamp"] or "")
-            ts_col = ts_str
-            try:
-                dt_utc = datetime.strptime(ts_str[:19], "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
-                ts_col = dt_utc.astimezone(COL_TZ).strftime("%Y-%m-%d %H:%M COL")
-            except Exception:
-                pass
-
-            item = {
-                "id": r["id"],
-                "timestamp": ts_str,
-                "timestamp_col": ts_col,
-                "risk_level": r["risk_level"],
-                "crash_risk_score": int(r["crash_risk_score"] or 0),
-                "would_veto": bool(r["would_veto"]),
-                "btc_price": float(r["btc_price"] or 0.0),
-                "fear_greed_value": r["fear_greed_value"],
-                "fear_greed_label": r["fear_greed_label"],
-                "funding_rate": r["funding_rate"],
-                "open_interest": r["open_interest"],
-                "ai_engine": r["ai_engine"],
-                "summary_es": r["summary_es"],
-            }
-            if idx == 0:
-                try:
-                    item["headlines"] = json.loads(r["headlines_json"] or "[]")
-                except Exception:
-                    item["headlines"] = []
-                latest = item
-            history.append(item)
-
-        return {
-            "mode": "SHADOW_INFORMATIVE",
-            "latest": latest,
-            "history": history,
-            "stats": {
-                "total_scans": int(agg["total_scans"] or 0) if agg else 0,
-                "shadow_vetos": int(agg["shadow_vetos"] or 0) if agg else 0,
-                "avg_score": round(float(agg["avg_score"] or 0.0), 1) if agg else 0.0,
-                "shadow_evaluated": shadow_eval["evaluated"],
-                "shadow_hits": shadow_eval["btc_dropped_after"],
-            },
+        item = {
+            "id": r[0],
+            "timestamp": ts_str,
+            "timestamp_col": ts_col,
+            "risk_level": r[2],
+            "crash_risk_score": int(r[3] or 0),
+            "would_veto": bool(r[4]),
+            "btc_price": float(r[5] or 0.0),
+            "fear_greed_value": r[6],
+            "fear_greed_label": r[7],
+            "funding_rate": r[8],
+            "open_interest": r[9],
+            "ai_engine": r[10],
+            "summary_es": r[11],
         }
-    finally:
-        conn.close()
+        if idx == 0:
+            try:
+                item["headlines"] = json.loads(r[12] or "[]")
+            except Exception:
+                item["headlines"] = []
+            latest = item
+        history.append(item)
+
+    return {
+        "mode": "SHADOW_INFORMATIVE",
+        "latest": latest,
+        "history": history,
+        "stats": {
+            "total_scans": int(agg[0] or 0) if agg else 0,
+            "shadow_vetos": int(agg[1] or 0) if agg else 0,
+            "avg_score": round(float(agg[2] or 0.0), 1) if agg else 0.0,
+            "shadow_evaluated": shadow_eval["evaluated"],
+            "shadow_hits": shadow_eval["btc_dropped_after"],
+        },
+    }
