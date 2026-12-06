@@ -1,0 +1,224 @@
+{
+  "annotations": {
+    "list": []
+  },
+  "editable": true,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 1,
+  "id": null,
+  "links": [],
+  "liveNow": false,
+  "panels": [
+    {
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "sqlite-classic"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "palette-classic" },
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 18,
+            "lineWidth": 2,
+            "showPoints": "always"
+          },
+          "unit": "currencyUSD"
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+      "id": 1,
+      "options": {
+        "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true },
+        "tooltip": { "mode": "multi" }
+      },
+      "targets": [
+        {
+          "datasource": { "type": "frser-sqlite-datasource", "uid": "sqlite-classic" },
+          "queryText": "SELECT CAST(strftime('%s', snapshot_date || ' 23:55:00') AS INTEGER) AS time, total_wallet_usd AS 'Wallet Total ($)', usdc_free_usd AS 'USDC Libre ($)', positions_value_usd AS 'En Posiciones ($)' FROM daily_equity_snapshots ORDER BY snapshot_date ASC;",
+          "queryType": "table",
+          "rawQueryText": "SELECT CAST(strftime('%s', snapshot_date || ' 23:55:00') AS INTEGER) AS time, total_wallet_usd AS 'Wallet Total ($)', usdc_free_usd AS 'USDC Libre ($)', positions_value_usd AS 'En Posiciones ($)' FROM daily_equity_snapshots ORDER BY snapshot_date ASC;",
+          "refId": "A",
+          "timeColumns": ["time"]
+        }
+      ],
+      "title": "Curva de Equity Diario (Mes de Prueba)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "sqlite-classic"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "palette-classic" },
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 15,
+            "lineWidth": 2,
+            "showPoints": "auto"
+          },
+          "max": 100,
+          "min": 0
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+      "id": 2,
+      "options": {
+        "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true },
+        "tooltip": { "mode": "multi" }
+      },
+      "targets": [
+        {
+          "datasource": { "type": "frser-sqlite-datasource", "uid": "sqlite-classic" },
+          "queryText": "SELECT CAST(strftime('%s', timestamp) AS INTEGER) AS time, crash_risk_score AS 'Score Caída (0-100)', fear_greed_value AS 'Fear & Greed (0-100)' FROM news_risk_events ORDER BY id ASC;",
+          "queryType": "table",
+          "rawQueryText": "SELECT CAST(strftime('%s', timestamp) AS INTEGER) AS time, crash_risk_score AS 'Score Caída (0-100)', fear_greed_value AS 'Fear & Greed (0-100)' FROM news_risk_events ORDER BY id ASC;",
+          "refId": "A",
+          "timeColumns": ["time"]
+        }
+      ],
+      "title": "Radar IA de Noticias — Score de Caída vs Fear & Greed",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "sqlite-classic"
+      },
+      "fieldConfig": { "defaults": {}, "overrides": [] },
+      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 8 },
+      "id": 3,
+      "options": { "showHeader": true },
+      "targets": [
+        {
+          "datasource": { "type": "frser-sqlite-datasource", "uid": "sqlite-classic" },
+          "queryText": "SELECT COALESCE(NULLIF(strategy_name, ''), 'Sin etiqueta') AS Estrategia, regime AS Regimen, COUNT(*) AS Trades, SUM(CASE WHEN outcome = 'WIN' THEN 1 ELSE 0 END) AS Ganadas, SUM(CASE WHEN outcome = 'LOSS' THEN 1 ELSE 0 END) AS Perdidas, ROUND(SUM(pnl_usd), 4) AS 'PnL Neto ($)', ROUND(AVG(mfe_pct), 2) AS 'MFE Prom (%)', ROUND(AVG(mae_pct), 2) AS 'MAE Prom (%)', ROUND(AVG(slippage_pct), 3) AS 'Slippage (%)' FROM trade_experiences WHERE outcome IN ('WIN','LOSS','BREAKEVEN') GROUP BY strategy_name, regime ORDER BY SUM(pnl_usd) DESC;",
+          "queryType": "table",
+          "rawQueryText": "SELECT COALESCE(NULLIF(strategy_name, ''), 'Sin etiqueta') AS Estrategia, regime AS Regimen, COUNT(*) AS Trades, SUM(CASE WHEN outcome = 'WIN' THEN 1 ELSE 0 END) AS Ganadas, SUM(CASE WHEN outcome = 'LOSS' THEN 1 ELSE 0 END) AS Perdidas, ROUND(SUM(pnl_usd), 4) AS 'PnL Neto ($)', ROUND(AVG(mfe_pct), 2) AS 'MFE Prom (%)', ROUND(AVG(mae_pct), 2) AS 'MAE Prom (%)', ROUND(AVG(slippage_pct), 3) AS 'Slippage (%)' FROM trade_experiences WHERE outcome IN ('WIN','LOSS','BREAKEVEN') GROUP BY strategy_name, regime ORDER BY SUM(pnl_usd) DESC;",
+          "refId": "A"
+        }
+      ],
+      "title": "Clásico — Rendimiento por Estrategia, MFE/MAE y Slippage",
+      "type": "table"
+    },
+    {
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "sqlite-scalper"
+      },
+      "fieldConfig": { "defaults": {}, "overrides": [] },
+      "gridPos": { "h": 7, "w": 12, "x": 12, "y": 8 },
+      "id": 4,
+      "options": { "showHeader": true },
+      "targets": [
+        {
+          "datasource": { "type": "frser-sqlite-datasource", "uid": "sqlite-scalper" },
+          "queryText": "SELECT COALESCE(NULLIF(strategy_name, ''), 'Sin etiqueta') AS Estrategia, regime AS Regimen, COUNT(*) AS Trades, SUM(CASE WHEN outcome = 'WIN' THEN 1 ELSE 0 END) AS Ganadas, SUM(CASE WHEN outcome = 'LOSS' THEN 1 ELSE 0 END) AS Perdidas, ROUND(SUM(pnl_usd), 4) AS 'PnL Neto ($)', ROUND(AVG(mfe_pct), 2) AS 'MFE Prom (%)', ROUND(AVG(mae_pct), 2) AS 'MAE Prom (%)', ROUND(AVG(slippage_pct), 3) AS 'Slippage (%)' FROM trade_experiences WHERE outcome IN ('WIN','LOSS','BREAKEVEN') GROUP BY strategy_name, regime ORDER BY SUM(pnl_usd) DESC;",
+          "queryType": "table",
+          "rawQueryText": "SELECT COALESCE(NULLIF(strategy_name, ''), 'Sin etiqueta') AS Estrategia, regime AS Regimen, COUNT(*) AS Trades, SUM(CASE WHEN outcome = 'WIN' THEN 1 ELSE 0 END) AS Ganadas, SUM(CASE WHEN outcome = 'LOSS' THEN 1 ELSE 0 END) AS Perdidas, ROUND(SUM(pnl_usd), 4) AS 'PnL Neto ($)', ROUND(AVG(mfe_pct), 2) AS 'MFE Prom (%)', ROUND(AVG(mae_pct), 2) AS 'MAE Prom (%)', ROUND(AVG(slippage_pct), 3) AS 'Slippage (%)' FROM trade_experiences WHERE outcome IN ('WIN','LOSS','BREAKEVEN') GROUP BY strategy_name, regime ORDER BY SUM(pnl_usd) DESC;",
+          "refId": "A"
+        }
+      ],
+      "title": "Scalper — Rendimiento por Estrategia, MFE/MAE y Slippage",
+      "type": "table"
+    },
+    {
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "sqlite-classic"
+      },
+      "fieldConfig": { "defaults": {}, "overrides": [] },
+      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 15 },
+      "id": 5,
+      "options": { "showHeader": true },
+      "targets": [
+        {
+          "datasource": { "type": "frser-sqlite-datasource", "uid": "sqlite-classic" },
+          "queryText": "SELECT veto_reason AS Motivo, symbol AS Par, COUNT(*) AS Conteo, ROUND(AVG(price), 4) AS 'Precio Prom', MAX(timestamp) AS 'Último Veto' FROM veto_events GROUP BY veto_reason, symbol ORDER BY Conteo DESC LIMIT 30;",
+          "queryType": "table",
+          "rawQueryText": "SELECT veto_reason AS Motivo, symbol AS Par, COUNT(*) AS Conteo, ROUND(AVG(price), 4) AS 'Precio Prom', MAX(timestamp) AS 'Último Veto' FROM veto_events GROUP BY veto_reason, symbol ORDER BY Conteo DESC LIMIT 30;",
+          "refId": "A"
+        }
+      ],
+      "title": "Clásico — Auditoría de Vetos (SQLite Permanente)",
+      "type": "table"
+    },
+    {
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "sqlite-scalper"
+      },
+      "fieldConfig": { "defaults": {}, "overrides": [] },
+      "gridPos": { "h": 7, "w": 12, "x": 12, "y": 15 },
+      "id": 6,
+      "options": { "showHeader": true },
+      "targets": [
+        {
+          "datasource": { "type": "frser-sqlite-datasource", "uid": "sqlite-scalper" },
+          "queryText": "SELECT veto_reason AS Motivo, symbol AS Par, COUNT(*) AS Conteo, ROUND(AVG(price), 4) AS 'Precio Prom', MAX(timestamp) AS 'Último Veto' FROM veto_events GROUP BY veto_reason, symbol ORDER BY Conteo DESC LIMIT 30;",
+          "queryType": "table",
+          "rawQueryText": "SELECT veto_reason AS Motivo, symbol AS Par, COUNT(*) AS Conteo, ROUND(AVG(price), 4) AS 'Precio Prom', MAX(timestamp) AS 'Último Veto' FROM veto_events GROUP BY veto_reason, symbol ORDER BY Conteo DESC LIMIT 30;",
+          "refId": "A"
+        }
+      ],
+      "title": "Scalper — Auditoría de Vetos (SQLite Permanente)",
+      "type": "table"
+    },
+    {
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "sqlite-scalper"
+      },
+      "fieldConfig": { "defaults": {}, "overrides": [] },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 22 },
+      "id": 7,
+      "options": { "showHeader": true },
+      "targets": [
+        {
+          "datasource": { "type": "frser-sqlite-datasource", "uid": "sqlite-scalper" },
+          "queryText": "SELECT entry_time AS Fecha, symbol AS Par, COALESCE(NULLIF(strategy_name,''), '-') AS Estrategia, COALESCE(NULLIF(execution_type,''), '-') AS Ejecucion, ROUND(ml_prob_tp, 2) AS 'P(TP)', ROUND(entry_adx, 1) AS ADX, ROUND(mfe_pct, 2) AS 'MFE%', ROUND(mae_pct, 2) AS 'MAE%', ROUND(pnl_usd, 4) AS 'PnL($)', exit_reason AS Salida FROM trade_experiences ORDER BY id DESC LIMIT 30;",
+          "queryType": "table",
+          "rawQueryText": "SELECT entry_time AS Fecha, symbol AS Par, COALESCE(NULLIF(strategy_name,''), '-') AS Estrategia, COALESCE(NULLIF(execution_type,''), '-') AS Ejecucion, ROUND(ml_prob_tp, 2) AS 'P(TP)', ROUND(entry_adx, 1) AS ADX, ROUND(mfe_pct, 2) AS 'MFE%', ROUND(mae_pct, 2) AS 'MAE%', ROUND(pnl_usd, 4) AS 'PnL($)', exit_reason AS Salida FROM trade_experiences ORDER BY id DESC LIMIT 30;",
+          "refId": "A"
+        }
+      ],
+      "title": "Últimos Trades — MFE / MAE / IA Probs / Ejecución (Scalper)",
+      "type": "table"
+    },
+    {
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "sqlite-classic"
+      },
+      "fieldConfig": { "defaults": {}, "overrides": [] },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 22 },
+      "id": 8,
+      "options": { "showHeader": true },
+      "targets": [
+        {
+          "datasource": { "type": "frser-sqlite-datasource", "uid": "sqlite-classic" },
+          "queryText": "SELECT timestamp AS 'Hora UTC', risk_level AS Nivel, crash_risk_score AS Score, CASE WHEN would_veto = 1 THEN 'SI' ELSE 'NO' END AS 'Bloquearía', ROUND(btc_price, 2) AS 'BTC ($)', fear_greed_value AS 'F&G', ROUND(funding_rate, 4) AS 'Funding%', ROUND(open_interest, 0) AS 'OI BTC', ai_engine AS Motor FROM news_risk_events ORDER BY id DESC LIMIT 30;",
+          "queryType": "table",
+          "rawQueryText": "SELECT timestamp AS 'Hora UTC', risk_level AS Nivel, crash_risk_score AS Score, CASE WHEN would_veto = 1 THEN 'SI' ELSE 'NO' END AS 'Bloquearía', ROUND(btc_price, 2) AS 'BTC ($)', fear_greed_value AS 'F&G', ROUND(funding_rate, 4) AS 'Funding%', ROUND(open_interest, 0) AS 'OI BTC', ai_engine AS Motor FROM news_risk_events ORDER BY id DESC LIMIT 30;",
+          "refId": "A"
+        }
+      ],
+      "title": "Historial del Radar IA de Noticias & Derivados (Shadow Log)",
+      "type": "table"
+    }
+  ],
+  "refresh": "1m",
+  "schemaVersion": 39,
+  "tags": ["vinbot", "audit", "telemetry", "sqlite"],
+  "templating": { "list": [] },
+  "time": { "from": "now-30d", "to": "now" },
+  "timepicker": {},
+  "timezone": "America/Bogota",
+  "title": "VinBot — Auditoría Mes de Prueba (30 Días)",
+  "uid": "vinbot-test-month-audit",
+  "version": 1
+}

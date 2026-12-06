@@ -15,8 +15,17 @@ datasources:
     editable: false
 
   - name: SQLite
+    uid: sqlite-classic
     type: frser-sqlite-datasource
     access: proxy
     editable: false
     jsonData:
-      path: /var/lib/grafana/data/vinbot.db
+      path: /var/lib/grafana/data/vinbot_classic.db
+
+  - name: SQLite Scalper
+    uid: sqlite-scalper
+    type: frser-sqlite-datasource
+    access: proxy
+    editable: false
+    jsonData:
+      path: /var/lib/grafana/data/vinbot_scalper.db
