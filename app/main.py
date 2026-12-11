@@ -1030,10 +1030,10 @@ async def background_manual_position_exit_task():
                     continue
 
                 try:
-                    ticker = await binance_client.get_symbol_ticker(sym)
-                    live_price = float(ticker.get("price", 0.0) or 0.0)
+                    ticker = await binance_client.request("GET", "/api/v3/ticker/price", params={"symbol": sym})
+                    live_price = float((ticker or {}).get("price", 0.0) or 0.0)
                 except Exception as tk_err:
-                    logger.debug(f"MANUAL MONITOR | Could not fetch ticker for {sym}: {tk_err}")
+                    logger.warning(f"MANUAL MONITOR | Could not fetch ticker for {sym}: {tk_err}")
                     continue
 
                 if live_price <= 0:
