@@ -1135,6 +1135,62 @@ async def background_manual_position_exit_task():
         await asyncio.sleep(15)
 
 
+async def background_phantom_position_reconciler_task():
+    """
+    Runs every 10 minutes on BOTH Classic and Scalper bots.
+    Verifies that every open position tracked in RiskManager still has a real Spot balance
+    on Binance (free + locked). If the user sold an asset externally on Binance app and
+    real balance dropped below 5% of tracked qty, auto-clears the phantom state so
+    CORRELATION_GUARD never stalls the bot.
+    """
+    from datetime import datetime, timezone
+    await asyncio.sleep(90)
+    while True:
+        try:
+            open_entries = list(risk_manager.entry_prices.items())
+            for sym, entry_p in open_entries:
+                if not entry_p or entry_p <= 0:
+                    continue
+                meta = risk_manager.position_data.get(sym, {})
+                tracked_qty = float(meta.get("current_qty", 0.0) or 0.0)
+                if tracked_qty <= 0:
+                    continue
+
+                # Grace period: never reconcile positions younger than 3 minutes
+                entry_time = meta.get("entry_time")
+                if entry_time:
+                    try:
+                        et_dt = datetime.fromisoformat(entry_time) if isinstance(entry_time, str) else entry_time
+                        if et_dt.tzinfo is None:
+                            et_dt = et_dt.replace(tzinfo=timezone.utc)
+                        if (datetime.now(timezone.utc) - et_dt).total_seconds() < 180:
+                            continue
+                    except Exception:
+                        pass
+
+                quote_asset = "USDC" if sym.endswith("USDC") else "USDT"
+                base_asset = sym[:-len(quote_asset)] if sym.endswith(quote_asset) else sym.replace("USDC", "").replace("USDT", "")
+                try:
+                    bal = await binance_client.get_asset_balance(base_asset)
+                    actual_total = float(bal.get("free", 0.0) or 0.0) + float(bal.get("locked", 0.0) or 0.0)
+                except Exception as bal_err:
+                    logger.debug(f"PHANTOM RECONCILER | Balance check skipped for {sym}: {bal_err}")
+                    continue
+
+                if actual_total < (tracked_qty * 0.05):
+                    logger.warning(
+                        f"PHANTOM RECONCILER | {sym} tracked_qty={tracked_qty} but Binance Spot holds {actual_total:.6f} {base_asset}. "
+                        f"Auto-clearing phantom position state to keep bot unlocked."
+                    )
+                    await rsi_strategy.update_position(sym, False)
+                    await risk_manager.clear_entry_price(sym)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            logger.error(f"Error in background_phantom_position_reconciler_task: {e}")
+        await asyncio.sleep(600)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logger.info("Application starting up...")
@@ -1151,6 +1207,7 @@ async def lifespan(app: FastAPI):
     briefing_task = asyncio.create_task(background_daily_briefing_task())
     news_radar_task = asyncio.create_task(background_news_radar_task())
     manual_exit_task = asyncio.create_task(background_manual_position_exit_task())
+    phantom_reconciler_task = asyncio.create_task(background_phantom_position_reconciler_task())
     yield
     # Shutdown
     logger.info("Application shutting down...")
@@ -1164,6 +1221,7 @@ async def lifespan(app: FastAPI):
     briefing_task.cancel()
     news_radar_task.cancel()
     manual_exit_task.cancel()
+    phantom_reconciler_task.cancel()
     for sym_task in list(active_stream_tasks.values()):
         sym_task.cancel()
     active_stream_tasks.clear()

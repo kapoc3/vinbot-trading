@@ -49,6 +49,8 @@ class StrategyManager:
 
     def re_evaluate_regime(self, symbol: str):
         """Re-evaluate the market regime and update the active strategy for symbol."""
+        # Always classify and record regime for accurate telemetry even on fixed strategies
+        regime = regime_service.classify_regime(symbol)
         if self.strategy_type != "Auto":
             return
 
@@ -64,9 +66,6 @@ class StrategyManager:
         if self.strategy_locks.get(symbol, False):
             logger.info(f"STRATEGY | Unlocking {symbol} strategy (position closed).")
             self.strategy_locks[symbol] = False
-
-        # Classify the regime
-        regime = regime_service.classify_regime(symbol)
         
         new_strat = self.rsi_only # Default for ranging
         if regime == MarketRegime.TRENDING:

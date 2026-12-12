@@ -222,14 +222,14 @@ def _heuristic_evaluate(
             "impact": impact,
         })
 
-    # Fear & Greed adjustment
+    # Fear & Greed adjustment (recalibrated so sustained low F&G alone does not trigger chronic false HIGH/CRITICAL)
     if fg_val is not None:
         if fg_val <= 15:
-            score += 18
+            score += 8
         elif fg_val <= 25:
-            score += 10
+            score += 5
         elif fg_val >= 82:
-            score += 8  # Euphoria/leverage flush risk
+            score += 6  # Euphoria/leverage flush risk
 
     # Funding rate extreme adjustment
     if funding_pct is not None:
@@ -237,6 +237,11 @@ def _heuristic_evaluate(
             score += 14  # Overleveraged longs -> flush risk
         elif funding_pct <= -0.03:
             score += 10  # Heavy shorting / panic
+
+    # Require real bearish news or extreme funding to exceed MEDIUM (cap at 60 otherwise)
+    extreme_funding = funding_pct is not None and (funding_pct >= 0.05 or funding_pct <= -0.03)
+    if crit_hits == 0 and bear_hits < 2 and not extreme_funding:
+        score = min(score, 60)
 
     score = max(0, min(100, int(round(score))))
     if score >= 80:

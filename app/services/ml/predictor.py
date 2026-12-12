@@ -39,6 +39,7 @@ class MLPredictor:
 
         # Prediction cache & live telemetry state
         self._prediction_cache: Dict[str, Tuple[str, float, int]] = {}
+        self.latest_predictions: Dict[str, Dict[str, Any]] = {}
         self._last_candle: Dict[str, int] = {}
         self.pending_verifications: Dict[str, List[Dict[str, Any]]] = {}
         self.live_stats: Dict[str, Dict[str, Any]] = {}
@@ -123,6 +124,16 @@ class MLPredictor:
                 features["_ml_buy_prob"] = buy_prob
                 features["_ml_hold_prob"] = hold_prob
                 features["_ml_sell_prob"] = sell_prob
+
+            self.latest_predictions[symbol] = {
+                "signal": signal,
+                "confidence": confidence,
+                "probabilities": {
+                    "BUY": buy_prob,
+                    "HOLD": hold_prob,
+                    "SELL": sell_prob,
+                },
+            }
 
             trading_ml_confidence.labels(symbol=symbol).set(confidence)
             trading_ml_buy_prob.labels(symbol=symbol).set(buy_prob)
