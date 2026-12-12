@@ -1357,14 +1357,32 @@ async def sell_position(payload: SellPositionRequest, username: str = Depends(ve
     qty_to_sell = float(pos_data.get("current_qty", 0.0))
     entry_p = float(risk_manager.entry_prices.get(symbol, 0.0))
 
-    # Fallback to wallet balance if pos_data quantity is zero or missing
-    if qty_to_sell <= 0:
-        base_asset = symbol.replace("USDC", "").replace("USDT", "").replace("FDUSD", "")
-        try:
-            bal = await binance_client.get_asset_balance(base_asset)
-            qty_to_sell = float(bal.get("free", 0.0))
-        except Exception as e:
-            logger.warning(f"DASHBOARD | Could not fetch wallet balance for {base_asset}: {e}")
+    # Always reconcile with actual free Binance balance (accounts for buy fee deducted in base asset)
+    base_asset = symbol.replace("USDC", "").replace("USDT", "").replace("FDUSD", "")
+    free_base = None
+    try:
+        bal = await binance_client.get_asset_balance(base_asset)
+        free_base = float(bal.get("free", 0.0) or 0.0)
+        if qty_to_sell <= 0:
+            qty_to_sell = free_base
+        else:
+            qty_to_sell = min(qty_to_sell, free_base)
+    except Exception as e:
+        logger.warning(f"DASHBOARD | Could not fetch wallet balance for {base_asset}: {e}")
+
+    # If Binance Spot actually holds 0 (e.g. already sold manually on Binance app), clear phantom state to unlock bot
+    if free_base is not None and free_base <= 0 and (symbol in risk_manager.entry_prices or symbol in risk_manager.position_data):
+        await current_strategy.update_position(symbol, False)
+        await risk_manager.clear_entry_price(symbol)
+        _cache["timestamp"] = 0
+        logger.info(f"DASHBOARD | Cleared phantom position state for {symbol} (Binance free balance = 0).")
+        return {
+            "status": "success",
+            "symbol": symbol,
+            "side": "CLEAR_PHANTOM",
+            "quantity": 0.0,
+            "message": f"No había saldo real de {base_asset} en Binance Spot; se limpió la posición fantasma {symbol} y se desbloqueó el bot.",
+        }
 
     if qty_to_sell <= 0:
         raise HTTPException(
