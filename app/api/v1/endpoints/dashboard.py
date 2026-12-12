@@ -59,6 +59,46 @@ WALLET_CACHE_DURATION_SECS = 60.0
 STABLECOINS = {"USDC", "USDT", "FDUSD", "BUSD", "DAI", "TUSD"}
 
 
+def _query_sqlite_safe(db_path: str, sql: str, params: tuple = (), as_dict: bool = False) -> List[Any]:
+    """
+    Safely read from a peer SQLite WAL database (e.g. data/vinbot_scalper.db)
+    without failing on cross-container WAL/SHM disk I/O lock contention.
+    """
+    import os
+    import sqlite3
+
+    if not os.path.exists(db_path):
+        return []
+
+    attempts = [
+        (db_path, {"timeout": 10.0}),
+        (f"file:{db_path}?mode=ro", {"uri": True, "timeout": 10.0}),
+        (f"file:{db_path}?mode=ro&immutable=1", {"uri": True, "timeout": 10.0}),
+    ]
+    last_err = None
+    for target, kwargs in attempts:
+        conn = None
+        try:
+            conn = sqlite3.connect(target, **kwargs)
+            if not kwargs.get("uri"):
+                conn.execute("PRAGMA busy_timeout=8000;")
+            if as_dict:
+                conn.row_factory = sqlite3.Row
+            rows = conn.execute(sql, params).fetchall()
+            return [dict(r) for r in rows] if as_dict else rows
+        except Exception as e:
+            last_err = e
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+    if last_err:
+        logger.warning(f"DASHBOARD | Safe SQLite read failed for {db_path}: {last_err}")
+    return []
+
+
 async def _fetch_wallet_portfolio() -> Dict[str, Any]:
     """Fetch real-time Spot wallet balances from Binance and compute USD valuations."""
     now = time.time()
@@ -195,21 +235,18 @@ async def _fetch_wallet_portfolio() -> Dict[str, Any]:
                     ep_usdt = await persistence.get_state(f"{asset.lower()}usdt_entry_price", 0.0)
                     entry_price = float(ep_usdc or ep_usdt or risk_manager.entry_prices.get(f"{asset}USDC", 0.0) or 0.0)
                     if entry_price == 0.0:
-                        import sqlite3
-                        import os
                         import json as _json
                         for db_file in ("data/vinbot_scalper.db", "data/vinbot_classic.db"):
-                            if os.path.exists(db_file):
-                                with sqlite3.connect(db_file) as sconn:
-                                    r = sconn.execute(
-                                        "SELECT value FROM bot_state WHERE key IN (?, ?)",
-                                        (f"{asset.lower()}usdc_entry_price", f"{asset.lower()}usdt_entry_price"),
-                                    ).fetchone()
-                                    if r and r[0]:
-                                        val = float(_json.loads(r[0]))
-                                        if val > 0:
-                                            entry_price = val
-                                            break
+                            r_list = _query_sqlite_safe(
+                                db_file,
+                                "SELECT value FROM bot_state WHERE key IN (?, ?)",
+                                (f"{asset.lower()}usdc_entry_price", f"{asset.lower()}usdt_entry_price"),
+                            )
+                            if r_list and r_list[0] and r_list[0][0]:
+                                val = float(_json.loads(r_list[0][0]))
+                                if val > 0:
+                                    entry_price = val
+                                    break
                     if entry_price > 0 and price_usd > 0:
                         unrealized_pnl_pct = round(((price_usd - entry_price) / entry_price) * 100.0, 2)
                 except Exception:
@@ -553,25 +590,20 @@ async def get_dashboard_data(username: str = Depends(verify_session)) -> Dict[st
             recent_trades.append(d_row)
         api_key = getattr(settings, "BINANCE_API_KEY", None)
         if isinstance(api_key, str) and api_key and "mock" not in api_key.lower():
-            import os
-            import sqlite3
             seen_ids = {t.get("order_id") for t in recent_trades}
             for extra_db, bot_tag in (("data/vinbot_scalper.db", "scalper"), ("data/vinbot_classic.db", "classic")):
-                if os.path.exists(extra_db):
-                    try:
-                        with sqlite3.connect(extra_db) as sconn:
-                            sconn.row_factory = sqlite3.Row
-                            erows = sconn.execute(
-                                "SELECT order_id, symbol, side, price, quantity, rsi, timestamp FROM orders ORDER BY timestamp DESC LIMIT 300"
-                            ).fetchall()
-                            for er in erows:
-                                d_er = dict(er)
-                                d_er["bot"] = bot_tag
-                                if d_er.get("order_id") not in seen_ids:
-                                    recent_trades.append(d_er)
-                                    seen_ids.add(d_er.get("order_id"))
-                    except Exception:
-                        pass
+                if bot_tag == default_bot:
+                    continue
+                erows = _query_sqlite_safe(
+                    extra_db,
+                    "SELECT order_id, symbol, side, price, quantity, rsi, timestamp FROM orders ORDER BY timestamp DESC LIMIT 500",
+                    as_dict=True,
+                )
+                for d_er in erows:
+                    d_er["bot"] = bot_tag
+                    if d_er.get("order_id") not in seen_ids:
+                        recent_trades.append(d_er)
+                        seen_ids.add(d_er.get("order_id"))
     except Exception as e:
         logger.error(f"DASHBOARD | Error fetching recent trades from database: {e}")
 
@@ -949,52 +981,64 @@ async def get_dashboard_data(username: str = Depends(verify_session)) -> Dict[st
     # Also read active positions from vinbot_scalper.db so both bots appear live in the Dashboard
     try:
         scalper_db_path = "data/vinbot_scalper.db"
-        if os.path.exists(scalper_db_path):
-            s_conn = sqlite3.connect(scalper_db_path)
-            s_cur = s_conn.cursor()
-            s_cur.execute("SELECT key, value FROM bot_state WHERE key LIKE '%_pos_meta' OR key LIKE '%_entry_price' OR key LIKE '%_in_position'")
-            s_rows = dict(s_cur.fetchall())
-            s_conn.close()
+        s_raw_rows = _query_sqlite_safe(
+            scalper_db_path,
+            "SELECT key, value FROM bot_state WHERE key LIKE '%_pos_meta' OR key LIKE '%_entry_price' OR key LIKE '%_in_position'",
+        )
+        s_rows = dict(s_raw_rows)
+        s_fee_rate = float(scalper_effective_fee) / 100.0
 
-            for k, raw_val in s_rows.items():
-                if not k.endswith("_pos_meta"):
-                    continue
-                sym_lower = k[:-len("_pos_meta")]
-                sym_upper = sym_lower.upper()
-                if sym_upper in active_positions:
-                    continue
-                try:
-                    in_pos = json.loads(s_rows.get(f"{sym_lower}_in_position", "false"))
-                    entry_p = float(json.loads(s_rows.get(f"{sym_lower}_entry_price", "0.0")) or 0.0)
-                    pos_meta = json.loads(raw_val) if raw_val else {}
-                except Exception:
-                    continue
-                curr_q = float(pos_meta.get("current_qty", 0.0) or 0.0) if isinstance(pos_meta, dict) else 0.0
-                if in_pos and entry_p > 0 and curr_q > 0:
-                    cur_p = float(live_prices.get(sym_upper) or pos_meta.get("current_price") or entry_p)
-                    unrealized_usd = (cur_p - entry_p) * curr_q
-                    unrealized_pct = ((cur_p - entry_p) / entry_p) * 100.0 if entry_p > 0 else 0.0
-                    s_tp1_p = round(entry_p * s_fee_factor * (1.0 + s_tp1_pct / 100.0), 4)
-                    s_tp_final_p = round(entry_p * s_fee_factor * (1.0 + s_tp_final_pct / 100.0), 4)
-                    active_positions[sym_upper] = {
-                        "symbol": sym_upper,
-                        "bot": "scalper",
-                        "bot_label": "VinBot Scalper",
-                        "entry_price": entry_p,
-                        "current_price": cur_p,
-                        "quantity": curr_q,
-                        "value_usd": round(cur_p * curr_q, 2),
-                        "unrealized_pnl_usd": round(unrealized_usd, 4),
-                        "unrealized_pnl_pct": round(unrealized_pct, 2),
-                        "sl_price": round(float(pos_meta.get("sl_price", 0.0) or 0.0), 4),
-                        "tp1_price": s_tp1_p,
-                        "tp1_pct": s_tp1_pct,
-                        "tp_final_price": s_tp_final_p,
-                        "tp_final_pct": s_tp_final_pct,
-                        "early_be_locked": bool(pos_meta.get("early_be_locked", False)),
-                        "tp_hits": int(pos_meta.get("tp_hits", 0) or 0),
-                        "entry_time": str(pos_meta.get("entry_time", "")),
-                    }
+        for k, raw_val in s_rows.items():
+            if not k.endswith("_pos_meta"):
+                continue
+            sym_lower = k[:-len("_pos_meta")]
+            sym_upper = sym_lower.upper()
+            if sym_upper in active_positions:
+                continue
+            try:
+                in_pos = json.loads(s_rows.get(f"{sym_lower}_in_position", "false"))
+                entry_p = float(json.loads(s_rows.get(f"{sym_lower}_entry_price", "0.0")) or 0.0)
+                pos_meta = json.loads(raw_val) if raw_val else {}
+            except Exception:
+                continue
+            curr_q = float(pos_meta.get("current_qty", 0.0) or 0.0) if isinstance(pos_meta, dict) else 0.0
+            if in_pos and entry_p > 0 and curr_q > 0:
+                cur_p = float(live_prices.get(sym_upper) or 0.0)
+                if cur_p <= 0:
+                    try:
+                        tk = await binance_client.request("GET", "/api/v3/ticker/price", params={"symbol": sym_upper})
+                        cur_p = float((tk or {}).get("price", 0.0) or 0.0)
+                    except Exception:
+                        cur_p = 0.0
+                if cur_p <= 0:
+                    cur_p = float(pos_meta.get("current_price") or entry_p)
+                gross_usd = (cur_p - entry_p) * curr_q
+                est_fees = (entry_p * curr_q * s_fee_rate) + (cur_p * curr_q * s_fee_rate)
+                net_usd = gross_usd - est_fees
+                net_pct = (net_usd / (entry_p * curr_q)) * 100.0 if (entry_p * curr_q) > 0 else 0.0
+                s_tp1_p = round(entry_p * s_fee_factor * (1.0 + s_tp1_pct / 100.0), 6)
+                s_tp_final_p = round(entry_p * s_fee_factor * (1.0 + s_tp_final_pct / 100.0), 6)
+                active_positions[sym_upper] = {
+                    "symbol": sym_upper,
+                    "bot": "scalper",
+                    "bot_label": "VinBot Scalper",
+                    "entry_price": entry_p,
+                    "current_price": cur_p,
+                    "quantity": curr_q,
+                    "value_usd": round(cur_p * curr_q, 2),
+                    "unrealized_pnl_usd": round(net_usd, 4),
+                    "unrealized_pnl_pct": round(net_pct, 2),
+                    "gross_pnl_usd": round(gross_usd, 4),
+                    "est_fee_usd": round(est_fees, 4),
+                    "sl_price": round(float(pos_meta.get("sl_price", 0.0) or 0.0), 6),
+                    "tp1_price": s_tp1_p,
+                    "tp1_pct": s_tp1_pct,
+                    "tp_final_price": s_tp_final_p,
+                    "tp_final_pct": s_tp_final_pct,
+                    "early_be_locked": bool(pos_meta.get("early_be_locked", False)),
+                    "tp_hits": int(pos_meta.get("tp_hits", 0) or 0),
+                    "entry_time": str(pos_meta.get("entry_time", "")),
+                }
     except Exception as e:
         logger.debug(f"DASHBOARD | Could not read scalper active positions: {e}")
 
