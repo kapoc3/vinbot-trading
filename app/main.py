@@ -139,7 +139,7 @@ async def dummy_strategy_callback(data: Dict[str, Any]):
             )
             if use_limit_exit:
                 order = await trading_engine.place_limit_order_with_fallback(
-                    symbol, "SELL", quantity=quantity, rsi=None, current_price=close_price, notify=False
+                    symbol, "SELL", quantity=quantity, rsi=None, current_price=close_price, notify=False, fallback_to_market=True
                 )
             else:
                 order = await trading_engine.place_market_order(
@@ -436,6 +436,10 @@ async def dummy_strategy_callback(data: Dict[str, Any]):
                             symbol, side, quantity, rsi=rsi, current_price=close_price, notify=(side == "BUY")
                         )
                     
+                    if not order or float(order.get("executedQty", 0.0) or 0.0) <= 0:
+                        logger.info(f"EXECUTION | {symbol} {side} order unfilled/canceled (executedQty=0); skipping state update.")
+                        return
+
                     # Update local states
                     if side == "BUY":
                         # Binance filled price

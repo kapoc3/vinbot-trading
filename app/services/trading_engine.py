@@ -198,7 +198,11 @@ class TradingEngine:
                     return await self.place_market_order(
                         symbol, side, rem_qty_rounded, rsi=rsi, current_price=current_price, notify=notify
                     )
-            return order
+
+            logger.info(
+                f"HYBRID LIMIT | Timeout ({timeout_sec}s) on {symbol} {side} LIMIT (unfilled, canceled; fallback disabled) -> skipping."
+            )
+            return None
         except Exception as e:
             logger.warning(f"HYBRID LIMIT | Error placing LIMIT for {symbol} {side} ({e}) -> falling back to MARKET")
             return await self.place_market_order(symbol, side, quantity, rsi=rsi, current_price=current_price, notify=notify)
