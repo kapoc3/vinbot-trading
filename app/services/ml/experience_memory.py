@@ -252,86 +252,135 @@ class TradeExperienceMemory:
             logger.warning(f"EQUITY SNAPSHOT | Failed to save snapshot for {snapshot_date}: {e}")
 
     async def refresh_symbol_stats(self, symbol: Optional[str] = None, lookback_hours: int = 48) -> None:
-        """Refresh cached 48h loss streak & net PnL stats from SQLite for fast sync lookup."""
+        """
+        Refresh cached short-term (48h loss streak) AND medium-term (14-day chronic loser)
+        stats from SQLite for fast sync lookup in strategy_factory.
+        """
         try:
-            cutoff = (datetime.now(timezone.utc) - timedelta(hours=lookback_hours)).strftime("%Y-%m-%d %H:%M:%S")
+            cutoff_48h = (datetime.now(timezone.utc) - timedelta(hours=lookback_hours)).strftime("%Y-%m-%d %H:%M:%S")
+            cutoff_14d = (datetime.now(timezone.utc) - timedelta(days=14)).strftime("%Y-%m-%d %H:%M:%S")
+
             if symbol:
                 cursor = await db.execute(
                     """
-                    SELECT symbol, outcome, pnl_usd FROM trade_experiences
+                    SELECT symbol, outcome, pnl_usd, COALESCE(exit_time, entry_time) AS ts
+                    FROM trade_experiences
                     WHERE symbol = :symbol AND outcome IN ('WIN', 'LOSS', 'BREAKEVEN')
-                      AND COALESCE(exit_time, entry_time) >= :cutoff
-                    ORDER BY id DESC LIMIT 10
+                      AND COALESCE(exit_time, entry_time) >= :cutoff_14d
+                    ORDER BY id DESC LIMIT 40
                     """,
-                    {"symbol": symbol.upper(), "cutoff": cutoff},
+                    {"symbol": symbol.upper(), "cutoff_14d": cutoff_14d},
                 )
             else:
                 cursor = await db.execute(
                     """
-                    SELECT symbol, outcome, pnl_usd FROM trade_experiences
+                    SELECT symbol, outcome, pnl_usd, COALESCE(exit_time, entry_time) AS ts
+                    FROM trade_experiences
                     WHERE outcome IN ('WIN', 'LOSS', 'BREAKEVEN')
-                      AND COALESCE(exit_time, entry_time) >= :cutoff
-                    ORDER BY id DESC LIMIT 100
+                      AND COALESCE(exit_time, entry_time) >= :cutoff_14d
+                    ORDER BY id DESC LIMIT 300
                     """,
-                    {"cutoff": cutoff},
+                    {"cutoff_14d": cutoff_14d},
                 )
             rows = await cursor.fetchall()
 
-            grouped: Dict[str, List[Tuple[str, float]]] = {}
+            grouped_14d: Dict[str, List[Tuple[str, float, str]]] = {}
             for r in rows:
-                grouped.setdefault(str(r[0]).upper(), []).append((str(r[1]), float(r[2] or 0.0)))
+                grouped_14d.setdefault(str(r[0]).upper(), []).append((str(r[1]), float(r[2] or 0.0), str(r[3] or "")))
 
-            if symbol and symbol.upper() not in grouped:
-                self._symbol_stats[symbol.upper()] = {"loss_streak": 0, "recent_losses": 0, "recent_net_pnl": 0.0}
+            if symbol and symbol.upper() not in grouped_14d:
+                self._symbol_stats[symbol.upper()] = {
+                    "loss_streak": 0, "recent_losses": 0, "recent_net_pnl": 0.0,
+                    "d14_trades": 0, "d14_wins": 0, "d14_losses": 0, "d14_net_pnl": 0.0,
+                }
 
-            for sym, items in grouped.items():
+            for sym, items_14d in grouped_14d.items():
+                items_48h = [(out, pnl) for out, pnl, ts in items_14d if ts >= cutoff_48h]
                 loss_streak = 0
-                for out, _ in items:
+                for out, _ in items_48h:
                     if out == "LOSS":
                         loss_streak += 1
                     elif out == "WIN":
                         break
-                recent_losses = sum(1 for out, _ in items if out == "LOSS")
-                recent_net = sum(p for _, p in items)
+                recent_losses = sum(1 for out, _ in items_48h if out == "LOSS")
+                recent_net = sum(p for _, p in items_48h)
+
+                d14_wins = sum(1 for out, _, _ in items_14d if out == "WIN")
+                d14_losses = sum(1 for out, _, _ in items_14d if out == "LOSS")
+                d14_net = sum(p for _, p, _ in items_14d)
+
                 self._symbol_stats[sym] = {
                     "loss_streak": loss_streak,
                     "recent_losses": recent_losses,
                     "recent_net_pnl": round(recent_net, 4),
+                    "d14_trades": len(items_14d),
+                    "d14_wins": d14_wins,
+                    "d14_losses": d14_losses,
+                    "d14_net_pnl": round(d14_net, 4),
                 }
         except Exception as e:
             logger.debug(f"EXPERIENCE | Could not refresh symbol stats: {e}")
 
     def get_adaptive_penalty(self, symbol: str) -> Tuple[float, float]:
         """
-        Return (extra_ml_confidence_required, position_size_multiplier) based on recent real losses.
-        Resets automatically to (0.0, 1.0) once the symbol closes a winning trade.
+        Return (extra_ml_confidence_required, position_size_multiplier) based on:
+          1. Short-term 48h loss streak
+          2. Medium-term 14-day chronic underperformer memory (e.g. >=3 trades, <=25% WR, net < -$0.25)
         """
         st = self._symbol_stats.get(symbol.upper())
         if not st:
             return 0.0, 1.0
+
+        extra_conf = 0.0
+        size_mult = 1.0
+
+        # 1. Short-term 48h streak penalty
         streak = int(st.get("loss_streak", 0))
         net_pnl = float(st.get("recent_net_pnl", 0.0))
         if streak >= 2 and net_pnl < 0:
-            return 0.12, 0.70
-        if streak == 1 and net_pnl < 0:
-            return 0.06, 0.85
-        return 0.0, 1.0
+            extra_conf = max(extra_conf, 0.12)
+            size_mult = min(size_mult, 0.70)
+        elif streak == 1 and net_pnl < 0:
+            extra_conf = max(extra_conf, 0.06)
+            size_mult = min(size_mult, 0.85)
+
+        # 2. Medium-term 14-day chronic loser memory (prevents forgetting after 48h)
+        d14_trades = int(st.get("d14_trades", 0))
+        d14_wins = int(st.get("d14_wins", 0))
+        d14_losses = int(st.get("d14_losses", 0))
+        d14_net = float(st.get("d14_net_pnl", 0.0))
+        decided = d14_wins + d14_losses
+        if d14_trades >= 3 and decided >= 3:
+            win_rate = d14_wins / decided
+            if win_rate <= 0.25 and d14_net < -0.25:
+                extra_conf = max(extra_conf, 0.12)
+                size_mult = min(size_mult, 0.70)
+            elif win_rate <= 0.35 and d14_net < -0.35:
+                extra_conf = max(extra_conf, 0.07)
+                size_mult = min(size_mult, 0.80)
+
+        return extra_conf, size_mult
 
     async def get_training_feedback_samples(
         self,
         symbol: str,
         limit: int = 120,
-        loss_weight: int = 5,
-        win_weight: int = 3,
+        loss_weight: int = 4,
+        win_weight: int = 2,
+        cross_symbol_limit: int = 80,
     ) -> Tuple[List[Dict[str, float]], List[str]]:
         """
-        Build weighted ML feedback samples from real closed trades for this symbol.
-        Real losses are labeled 'SELL' (avoid buying similar setups) with 5x weight;
-        real wins are labeled 'BUY' with 3x weight.
+        Build weighted ML feedback samples from real closed trades:
+          - Same-symbol trades: high weight (LOSS=4x, WIN=2x)
+          - Cross-symbol portfolio trades: transfer weight (LOSS=2x, WIN=1x)
+            because all 22+ features are normalized/scale-invariant, multiplying
+            learning velocity 4x-10x on rotated altcoins.
         """
         X_fb: List[Dict[str, float]] = []
         y_fb: List[str] = []
+        sym = symbol.upper()
         try:
+            # 1. Same-symbol real trades
             cursor = await db.execute(
                 """
                 SELECT features_json, outcome FROM trade_experiences
@@ -339,7 +388,7 @@ class TradeExperienceMemory:
                   AND features_json IS NOT NULL AND features_json != '{}'
                 ORDER BY id DESC LIMIT :limit
                 """,
-                {"symbol": symbol.upper(), "limit": limit},
+                {"symbol": sym, "limit": limit},
             )
             rows = await cursor.fetchall()
             for feat_raw, outcome in rows:
@@ -355,6 +404,33 @@ class TradeExperienceMemory:
                         y_fb.append("SELL")
                 elif outcome == "WIN":
                     for _ in range(win_weight):
+                        X_fb.append(feats)
+                        y_fb.append("BUY")
+
+            # 2. Cross-symbol transfer feedback (shared error/win patterns across bot's other pairs)
+            if cross_symbol_limit > 0:
+                c_cur = await db.execute(
+                    """
+                    SELECT features_json, outcome FROM trade_experiences
+                    WHERE symbol != :symbol AND outcome IN ('WIN', 'LOSS')
+                      AND features_json IS NOT NULL AND features_json != '{}'
+                    ORDER BY id DESC LIMIT :clim
+                    """,
+                    {"symbol": sym, "clim": cross_symbol_limit},
+                )
+                c_rows = await c_cur.fetchall()
+                for feat_raw, outcome in c_rows:
+                    try:
+                        feats = json.loads(feat_raw)
+                    except Exception:
+                        continue
+                    if not isinstance(feats, dict) or not feats:
+                        continue
+                    if outcome == "LOSS":
+                        for _ in range(2):
+                            X_fb.append(feats)
+                            y_fb.append("SELL")
+                    elif outcome == "WIN":
                         X_fb.append(feats)
                         y_fb.append("BUY")
         except Exception as e:

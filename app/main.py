@@ -464,7 +464,19 @@ async def dummy_strategy_callback(data: Dict[str, Any]):
                             from app.services.multi_timeframe import multi_tf_manager
                             from app.services.regime_service import regime_service
                             ml_sym_data = multi_tf_manager.get_ml_symbol_data(symbol)
-                            entry_feats = extract_features(ml_sym_data) if (ml_sym_data and ml_sym_data.closes and len(ml_sym_data.closes) >= 50) else None
+                            entry_feats = extract_features(ml_sym_data) if (ml_sym_data and ml_sym_data.closes and len(ml_sym_data.closes) >= 50) else {}
+                            if isinstance(entry_feats, dict):
+                                # Enrich entry feature snapshot with live BTC macro & Spot OBI microstructure context
+                                entry_feats["spot_obi"] = round(float(obi or 0.0), 4)
+                                btc_ctx = get_symbol_data("BTCUSDC")
+                                if btc_ctx and btc_ctx.closes and len(btc_ctx.closes) >= 16:
+                                    b_now = float(btc_ctx.closes[-1])
+                                    b_15m = float(btc_ctx.closes[-16])
+                                    if b_15m > 0:
+                                        entry_feats["btc_ret_15m_pct"] = round(((b_now - b_15m) / b_15m) * 100.0, 4)
+                                    b_ema = btc_ctx.get_ema(200)
+                                    if b_ema and b_ema > 0:
+                                        entry_feats["btc_dist_ema200_pct"] = round(((b_now - float(b_ema)) / float(b_ema)) * 100.0, 4)
                             cur_regime = str(regime_service.current_regimes.get(symbol, "Unknown"))
                             strat_name = strategy_manager.get_strategy(symbol).__class__.__name__
                             pred_info = getattr(ml_predictor, "latest_predictions", {}).get(symbol, {}) if hasattr(ml_predictor, "latest_predictions") else {}
