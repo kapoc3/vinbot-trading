@@ -1000,7 +1000,7 @@ async def background_news_radar_task():
             raise
         except Exception as e:
             logger.error(f"Error in background_news_radar_task: {e}")
-        await asyncio.sleep(900)  # Every 15 minutes
+        await asyncio.sleep(300)  # Every 5 minutes (fast microstructure + macro calendar radar)
 
 
 async def background_manual_position_exit_task():

@@ -1,11 +1,9 @@
 import asyncio
-import html
 import json
 import logging
 import os
-import re
 import sqlite3
-import xml.etree.ElementTree as ET
+import time
 from datetime import datetime, timezone, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -13,38 +11,18 @@ import httpx
 
 from app.core.config import get_settings
 from app.core.database import db
-from app.services.ai_chat_service import ai_chat_service
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
 
 COL_TZ = timezone(timedelta(hours=-5))
 
-RSS_FEEDS: List[Tuple[str, str]] = [
-    ("CoinDesk", "https://www.coindesk.com/arc/outboundfeeds/rss/"),
-    ("Cointelegraph", "https://cointelegraph.com/rss"),
-    ("Decrypt", "https://decrypt.co/feed"),
-]
-
-# High-severity bearish/crash keywords for deterministic fallback & enrichment
-CRITICAL_KEYWORDS = [
-    "hack", "hacked", "exploit", "exploited", "drained", "insolvent", "insolvency",
-    "bankrupt", "bankruptcy", "halts withdrawals", "pauses withdrawals", "depeg", "de-peg",
-    "sec sues", "doj charges", "indicted", "arrested", "collapse", "flash crash",
-    "liquidation cascade", "black swan", "emergency rate", "war escalates",
-]
-BEARISH_KEYWORDS = [
-    "crash", "plunge", "plunges", "dump", "dumps", "sell-off", "selloff", "tumbles",
-    "drops", "slumps", "slides", "liquidated", "liquidations", "outflows", "etf outflow",
-    "hawkish", "inflation hotter", "cpi hotter", "tariff", "tariffs", "lawsuit",
-    "investigation", "crackdown", "ban", "banned", "bearish", "fud", "panic", "fear",
-    "warning", "recession", "downturn",
-]
-BULLISH_KEYWORDS = [
-    "rally", "rallies", "surges", "soars", "breakout", "all-time high", "ath",
-    "etf inflow", "inflows", "approved", "approval", "adoption", "rate cut",
-    "dovish", "bullish", "institutional buying", "treasury buys", "rebound",
-]
+# Macro calendar cache (6 hours) to avoid rate-limiting ForexFactory public JSON feed
+_MACRO_CACHE: Dict[str, Any] = {"events": [], "fetched_at": 0.0}
+MACRO_KEYWORDS = (
+    "cpi", "fomc", "federal funds", "fed chair", "powell", "non-farm", "nonfarm",
+    "payroll", "pce", "gdp", "ppi", "unemployment", "interest rate", "retail sales",
+)
 
 
 def _get_classic_db_path() -> str:
@@ -54,344 +32,342 @@ def _get_classic_db_path() -> str:
     return "data/vinbot_classic.db"
 
 
-def _strip_tags(text: str) -> str:
-    clean = re.sub(r"<[^>]+>", " ", text or "")
-    clean = html.unescape(clean)
-    return re.sub(r"\s+", " ", clean).strip()
-
-
-def _parse_rss_xml(xml_text: str, source_name: str, max_items: int = 5) -> List[Dict[str, str]]:
-    items: List[Dict[str, str]] = []
-    try:
-        root = ET.fromstring(xml_text)
-    except Exception:
-        return items
-
-    # RSS 2.0 <item>
-    for item in root.findall(".//item")[:max_items]:
-        title = _strip_tags(item.findtext("title") or "")
-        link = (item.findtext("link") or "").strip()
-        pub = (item.findtext("pubDate") or "").strip()
-        if title:
-            items.append({
-                "source": source_name,
-                "title": title[:220],
-                "link": link,
-                "published": pub[:40],
-            })
-
-    if items:
-        return items
-
-    # Atom <entry>
-    ns = {"atom": "http://www.w3.org/2005/Atom"}
-    for entry in root.findall(".//atom:entry", ns)[:max_items]:
-        title = _strip_tags(entry.findtext("atom:title", default="", namespaces=ns))
-        link_el = entry.find("atom:link", ns)
-        link = link_el.attrib.get("href", "").strip() if link_el is not None else ""
-        pub = (entry.findtext("atom:updated", default="", namespaces=ns) or "").strip()
-        if title:
-            items.append({
-                "source": source_name,
-                "title": title[:220],
-                "link": link,
-                "published": pub[:40],
-            })
-    return items
-
-
-async def _fetch_rss_headlines(client: httpx.AsyncClient) -> List[Dict[str, str]]:
-    headers = {"User-Agent": "VinBotNewsRadar/1.0 (+https://github.com/kapoc3/vinbot-trading)"}
-
-    async def _one(name: str, url: str) -> List[Dict[str, str]]:
-        try:
-            resp = await client.get(url, headers=headers, timeout=12.0, follow_redirects=True)
-            if resp.status_code == 200 and resp.text:
-                return _parse_rss_xml(resp.text, name, max_items=5)
-        except Exception as e:
-            logger.debug(f"NEWS-RADAR | RSS fetch failed for {name}: {e}")
-        return []
-
-    results = await asyncio.gather(*[_one(n, u) for n, u in RSS_FEEDS])
-    seen = set()
-    merged: List[Dict[str, str]] = []
-    for batch in results:
-        for h in batch:
-            key = h["title"].lower()[:70]
-            if key not in seen:
-                seen.add(key)
-                merged.append(h)
-    return merged[:15]
-
-
 async def _fetch_fear_greed(client: httpx.AsyncClient) -> Tuple[Optional[int], Optional[str]]:
     try:
-        resp = await client.get("https://api.alternative.me/fng/?limit=1", timeout=10.0)
+        resp = await client.get("https://api.alternative.me/fng/?limit=1", timeout=8.0)
         if resp.status_code == 200:
             data = resp.json().get("data", [])
             if data:
-                val = int(data[0].get("value", 50))
-                lbl = str(data[0].get("value_classification", "Neutral"))
-                return val, lbl
+                return int(data[0].get("value", 50)), str(data[0].get("value_classification", "Neutral"))
     except Exception as e:
-        logger.debug(f"NEWS-RADAR | Fear & Greed fetch failed: {e}")
+        logger.debug(f"MICRO-RADAR | Fear & Greed fetch failed: {e}")
     return None, None
 
 
-async def _fetch_binance_derivatives(client: httpx.AsyncClient) -> Dict[str, Optional[float]]:
+async def _fetch_btc_microstructure(client: httpx.AsyncClient) -> Dict[str, Optional[float]]:
+    """
+    Fetch real-time BTC microstructure from Binance Spot & Futures public APIs:
+    - Mark price & Perpetual Funding Rate
+    - Open Interest & 15m OI change %
+    - 15m and 1h BTC price returns (flash dump detector)
+    - 5m Futures Taker Buy/Sell Volume Ratio (aggressive market selling)
+    - Top-20 Spot Order Book Imbalance (BTCUSDC)
+    """
     out: Dict[str, Optional[float]] = {
         "btc_price": None,
         "funding_rate_pct": None,
         "open_interest_btc": None,
+        "oi_change_15m_pct": None,
+        "btc_ret_15m_pct": None,
+        "btc_ret_1h_pct": None,
+        "taker_buy_sell_ratio": None,
+        "spot_obi": None,
     }
-    try:
-        prem_resp = await client.get(
-            "https://fapi.binance.com/fapi/v1/premiumIndex?symbol=BTCUSDT",
-            timeout=10.0,
-        )
-        if prem_resp.status_code == 200:
-            d = prem_resp.json()
-            if d.get("markPrice"):
-                out["btc_price"] = round(float(d["markPrice"]), 2)
-            if d.get("lastFundingRate") is not None:
-                # Convert decimal (e.g. 0.0001) to percentage (0.01%)
-                out["funding_rate_pct"] = round(float(d["lastFundingRate"]) * 100.0, 5)
-    except Exception as e:
-        logger.debug(f"NEWS-RADAR | Binance premiumIndex fetch failed: {e}")
 
-    try:
-        oi_resp = await client.get(
-            "https://fapi.binance.com/fapi/v1/openInterest?symbol=BTCUSDT",
-            timeout=10.0,
-        )
-        if oi_resp.status_code == 200:
-            d = oi_resp.json()
-            if d.get("openInterest"):
-                out["open_interest_btc"] = round(float(d["openInterest"]), 2)
-    except Exception as e:
-        logger.debug(f"NEWS-RADAR | Binance openInterest fetch failed: {e}")
-
-    # Fallback BTC spot price if fapi was unreachable
-    if not out["btc_price"]:
+    async def _prem():
         try:
-            spot_resp = await client.get(
-                "https://api.binance.com/api/v3/ticker/price?symbol=BTCUSDC",
+            r = await client.get("https://fapi.binance.com/fapi/v1/premiumIndex?symbol=BTCUSDT", timeout=8.0)
+            if r.status_code == 200:
+                d = r.json()
+                if d.get("markPrice"):
+                    out["btc_price"] = round(float(d["markPrice"]), 2)
+                if d.get("lastFundingRate") is not None:
+                    out["funding_rate_pct"] = round(float(d["lastFundingRate"]) * 100.0, 5)
+        except Exception as e:
+            logger.debug(f"MICRO-RADAR | premiumIndex failed: {e}")
+
+    async def _oi_hist():
+        try:
+            r = await client.get(
+                "https://fapi.binance.com/futures/data/openInterestHist?symbol=BTCUSDT&period=15m&limit=4",
                 timeout=8.0,
             )
-            if spot_resp.status_code == 200:
-                out["btc_price"] = round(float(spot_resp.json().get("price", 0.0)), 2)
-        except Exception:
-            pass
+            if r.status_code == 200:
+                arr = r.json()
+                if isinstance(arr, list) and len(arr) >= 2:
+                    oi_now = float(arr[-1].get("sumOpenInterest", 0.0) or 0.0)
+                    oi_prev = float(arr[-2].get("sumOpenInterest", 0.0) or 0.0)
+                    if oi_now > 0:
+                        out["open_interest_btc"] = round(oi_now, 2)
+                    if oi_prev > 0 and oi_now > 0:
+                        out["oi_change_15m_pct"] = round(((oi_now - oi_prev) / oi_prev) * 100.0, 3)
+        except Exception as e:
+            logger.debug(f"MICRO-RADAR | openInterestHist failed: {e}")
 
+        if out["open_interest_btc"] is None:
+            try:
+                r = await client.get("https://fapi.binance.com/fapi/v1/openInterest?symbol=BTCUSDT", timeout=8.0)
+                if r.status_code == 200 and r.json().get("openInterest"):
+                    out["open_interest_btc"] = round(float(r.json()["openInterest"]), 2)
+            except Exception:
+                pass
+
+    async def _klines():
+        try:
+            r = await client.get(
+                "https://api.binance.com/api/v3/klines?symbol=BTCUSDC&interval=15m&limit=5",
+                timeout=8.0,
+            )
+            if r.status_code == 200:
+                ks = r.json()
+                if isinstance(ks, list) and len(ks) >= 5:
+                    cur_close = float(ks[-1][4])
+                    prev_15m = float(ks[-2][4])
+                    prev_1h = float(ks[-5][4])
+                    if not out["btc_price"] and cur_close > 0:
+                        out["btc_price"] = round(cur_close, 2)
+                    if prev_15m > 0:
+                        out["btc_ret_15m_pct"] = round(((cur_close - prev_15m) / prev_15m) * 100.0, 3)
+                    if prev_1h > 0:
+                        out["btc_ret_1h_pct"] = round(((cur_close - prev_1h) / prev_1h) * 100.0, 3)
+        except Exception as e:
+            logger.debug(f"MICRO-RADAR | BTC klines failed: {e}")
+
+    async def _taker_ratio():
+        try:
+            r = await client.get(
+                "https://fapi.binance.com/futures/data/takerlongshortRatio?symbol=BTCUSDT&period=5m&limit=2",
+                timeout=8.0,
+            )
+            if r.status_code == 200:
+                arr = r.json()
+                if isinstance(arr, list) and arr:
+                    val = float(arr[-1].get("buySellRatio", 1.0) or 1.0)
+                    out["taker_buy_sell_ratio"] = round(val, 3)
+        except Exception as e:
+            logger.debug(f"MICRO-RADAR | takerlongshortRatio failed: {e}")
+
+    async def _spot_obi():
+        try:
+            r = await client.get(
+                "https://api.binance.com/api/v3/depth?symbol=BTCUSDC&limit=20",
+                timeout=8.0,
+            )
+            if r.status_code == 200:
+                d = r.json()
+                bid_vol = sum(float(b[1]) for b in d.get("bids", []))
+                ask_vol = sum(float(a[1]) for a in d.get("asks", []))
+                tot = bid_vol + ask_vol
+                if tot > 0:
+                    out["spot_obi"] = round((bid_vol - ask_vol) / tot, 3)
+        except Exception as e:
+            logger.debug(f"MICRO-RADAR | spot depth failed: {e}")
+
+    await asyncio.gather(_prem(), _oi_hist(), _klines(), _taker_ratio(), _spot_obi())
     return out
 
 
-def _heuristic_evaluate(
-    headlines: List[Dict[str, str]],
+async def _fetch_macro_calendar_events(client: httpx.AsyncClient) -> List[Dict[str, Any]]:
+    """
+    Fetch high-impact USD macroeconomic events (CPI, FOMC, NFP, PCE, GDP, PPI)
+    from ForexFactory's free weekly JSON feed, cached for 6 hours.
+    """
+    now = time.time()
+    if _MACRO_CACHE["events"] and (now - _MACRO_CACHE["fetched_at"]) < 21600:
+        return _MACRO_CACHE["events"]
+
+    try:
+        resp = await client.get(
+            "https://nfs.faireconomy.media/ff_calendar_thisweek.json",
+            headers={"User-Agent": "VinBotMicroRadar/2.0"},
+            timeout=10.0,
+        )
+        if resp.status_code == 200:
+            raw = resp.json()
+            filtered: List[Dict[str, Any]] = []
+            if isinstance(raw, list):
+                for ev in raw:
+                    if str(ev.get("country", "")).upper() != "USD":
+                        continue
+                    impact = str(ev.get("impact", "")).lower()
+                    title = str(ev.get("title", "")).strip()
+                    t_low = title.lower()
+                    if impact == "high" or any(k in t_low for k in MACRO_KEYWORDS):
+                        date_str = str(ev.get("date", "")).strip()
+                        try:
+                            dt = datetime.fromisoformat(date_str)
+                            dt_utc = dt.astimezone(timezone.utc)
+                            filtered.append({
+                                "title": title,
+                                "impact": "HIGH" if impact == "high" else "MEDIUM",
+                                "utc_ts": dt_utc.timestamp(),
+                                "time_col": dt_utc.astimezone(COL_TZ).strftime("%Y-%m-%d %H:%M COL"),
+                                "forecast": str(ev.get("forecast", "") or ""),
+                                "previous": str(ev.get("previous", "") or ""),
+                            })
+                        except Exception:
+                            continue
+            filtered.sort(key=lambda x: x["utc_ts"])
+            _MACRO_CACHE["events"] = filtered
+            _MACRO_CACHE["fetched_at"] = now
+            return filtered
+    except Exception as e:
+        logger.debug(f"MICRO-RADAR | Macro calendar fetch failed: {e}")
+
+    return _MACRO_CACHE.get("events", [])
+
+
+def _evaluate_microstructure_and_calendar(
+    micro: Dict[str, Optional[float]],
+    macro_events: List[Dict[str, Any]],
     fg_val: Optional[int],
     fg_label: Optional[str],
-    funding_pct: Optional[float],
-    btc_price: Optional[float],
 ) -> Dict[str, Any]:
-    score = 22  # Calm baseline
-    analyzed_headlines: List[Dict[str, Any]] = []
-    crit_hits = 0
-    bear_hits = 0
-    bull_hits = 0
+    """
+    Pure quantitative crash-risk scoring (0-100) from real-time microstructure
+    and USD macro event windows — zero lagging RSS headlines.
+    """
+    score = 0
+    signals: List[Dict[str, Any]] = []
+    now_ts = datetime.now(timezone.utc).timestamp()
 
-    for h in headlines:
-        t_low = h["title"].lower()
-        impact = "NEUTRAL"
-        if any(k in t_low for k in CRITICAL_KEYWORDS):
-            impact = "BEARISH"
-            crit_hits += 1
+    ret_15m = micro.get("btc_ret_15m_pct")
+    ret_1h = micro.get("btc_ret_1h_pct")
+    taker_r = micro.get("taker_buy_sell_ratio")
+    oi_chg = micro.get("oi_change_15m_pct")
+    funding = micro.get("funding_rate_pct")
+    obi = micro.get("spot_obi")
+
+    # 1. BTC Rapid Price Shock (15m & 1h)
+    if ret_15m is not None:
+        if ret_15m <= -1.5:
+            score += 45
+            signals.append({"source": "BTC 15m", "title": f"Caída rápida BTC 15m: {ret_15m:+.2f}% (Flash Dump)", "impact": "BEARISH", "link": ""})
+        elif ret_15m <= -0.8:
+            score += 25
+            signals.append({"source": "BTC 15m", "title": f"Presión bajista BTC 15m: {ret_15m:+.2f}%", "impact": "BEARISH", "link": ""})
+        elif ret_15m >= 0.8:
+            signals.append({"source": "BTC 15m", "title": f"Impulso alcista BTC 15m: {ret_15m:+.2f}%", "impact": "BULLISH", "link": ""})
+        else:
+            signals.append({"source": "BTC 15m", "title": f"Variación BTC 15m estable: {ret_15m:+.2f}%", "impact": "NEUTRAL", "link": ""})
+
+    if ret_1h is not None:
+        if ret_1h <= -2.5:
+            score += 35
+            signals.append({"source": "BTC 1h", "title": f"Desplome horario BTC: {ret_1h:+.2f}% en 1h", "impact": "BEARISH", "link": ""})
+        elif ret_1h <= -1.3:
+            score += 20
+            signals.append({"source": "BTC 1h", "title": f"Debilidad horaria BTC: {ret_1h:+.2f}% en 1h", "impact": "BEARISH", "link": ""})
+
+    # 2. Futures Taker Sell Aggression (5m Buy/Sell Ratio)
+    if taker_r is not None:
+        if taker_r <= 0.55:
+            score += 35
+            signals.append({"source": "Futures Taker", "title": f"Venta agresiva extrema en Futuros (Buy/Sell={taker_r:.2f})", "impact": "BEARISH", "link": ""})
+        elif taker_r <= 0.72:
+            score += 20
+            signals.append({"source": "Futures Taker", "title": f"Presión vendedora en Futuros (Buy/Sell={taker_r:.2f})", "impact": "BEARISH", "link": ""})
+        elif taker_r >= 1.35:
+            signals.append({"source": "Futures Taker", "title": f"Compra agresiva en Futuros (Buy/Sell={taker_r:.2f})", "impact": "BULLISH", "link": ""})
+        else:
+            signals.append({"source": "Futures Taker", "title": f"Flujo Futuros equilibrado (Buy/Sell={taker_r:.2f})", "impact": "NEUTRAL", "link": ""})
+
+    # 3. Open Interest Liquidations / Overleverage (15m delta)
+    if oi_chg is not None:
+        if oi_chg <= -1.5 and (ret_15m is not None and ret_15m < -0.3):
             score += 22
-        elif any(k in t_low for k in BEARISH_KEYWORDS):
-            impact = "BEARISH"
-            bear_hits += 1
-            score += 7
-        elif any(k in t_low for k in BULLISH_KEYWORDS):
-            impact = "BULLISH"
-            bull_hits += 1
-            score -= 4
+            signals.append({"source": "Open Interest", "title": f"Cascada de liquidaciones: OI {oi_chg:+.2f}% con BTC bajando", "impact": "BEARISH", "link": ""})
+        elif oi_chg >= 2.0 and (funding is not None and funding >= 0.03):
+            score += 18
+            signals.append({"source": "Open Interest", "title": f"Sobreapalancamiento long: OI {oi_chg:+.2f}% + Funding {funding:+.4f}%", "impact": "BEARISH", "link": ""})
 
-        analyzed_headlines.append({
-            "source": h["source"],
-            "title": h["title"],
-            "link": h.get("link", ""),
-            "impact": impact,
+    # 4. Funding Rate Extremes
+    if funding is not None:
+        if funding >= 0.045:
+            score += 15
+            signals.append({"source": "Funding", "title": f"Funding BTC muy alto ({funding:+.4f}%) — riesgo de barrida long", "impact": "BEARISH", "link": ""})
+        elif funding <= -0.025:
+            score += 15
+            signals.append({"source": "Funding", "title": f"Funding BTC muy negativo ({funding:+.4f}%) — pánico en derivados", "impact": "BEARISH", "link": ""})
+
+    # 5. Spot Order Book Imbalance (Top-20 BTCUSDC)
+    if obi is not None:
+        if obi <= -0.55:
+            score += 22
+            signals.append({"source": "Spot OBI", "title": f"Muro vendedor masivo en Spot BTCUSDC (OBI={obi:+.2f})", "impact": "BEARISH", "link": ""})
+        elif obi <= -0.35:
+            score += 12
+            signals.append({"source": "Spot OBI", "title": f"Presión Ask en libro Spot BTCUSDC (OBI={obi:+.2f})", "impact": "BEARISH", "link": ""})
+        elif obi >= 0.35:
+            signals.append({"source": "Spot OBI", "title": f"Soporte Bid fuerte en Spot BTCUSDC (OBI={obi:+.2f})", "impact": "BULLISH", "link": ""})
+
+    # 6. USD High-Impact Macro Calendar Window (CPI / FOMC / NFP / PCE / GDP)
+    upcoming_macro: Optional[Dict[str, Any]] = None
+    in_danger_window = False
+    for ev in macro_events:
+        diff_min = (ev["utc_ts"] - now_ts) / 60.0
+        if -25 <= diff_min <= 35:
+            # Active macro release window!
+            score += 45
+            in_danger_window = True
+            when_txt = f"en {int(round(diff_min))} min" if diff_min > 0 else f"hace {abs(int(round(diff_min)))} min"
+            signals.insert(0, {
+                "source": "Calendario USD",
+                "title": f"⚠️ VENTANA MACRO ACTIVA: {ev['title']} ({when_txt} | {ev['time_col']})",
+                "impact": "BEARISH",
+                "link": "",
+            })
+            upcoming_macro = ev
+            break
+        elif 35 < diff_min <= 90 and upcoming_macro is None:
+            score += 20
+            signals.insert(0, {
+                "source": "Calendario USD",
+                "title": f"⏳ Próximo evento macro en {int(round(diff_min))} min: {ev['title']} ({ev['time_col']})",
+                "impact": "BEARISH",
+                "link": "",
+            })
+            upcoming_macro = ev
+        elif diff_min > 90 and upcoming_macro is None:
+            upcoming_macro = ev
+
+    if upcoming_macro and not in_danger_window and ((upcoming_macro["utc_ts"] - now_ts) / 60.0) > 90:
+        hrs = (upcoming_macro["utc_ts"] - now_ts) / 3600.0
+        signals.append({
+            "source": "Calendario USD",
+            "title": f"Próximo evento macro USD (en {hrs:.1f}h): {upcoming_macro['title']} ({upcoming_macro['time_col']})",
+            "impact": "NEUTRAL",
+            "link": "",
         })
 
-    # Fear & Greed adjustment (recalibrated so sustained low F&G alone does not trigger chronic false HIGH/CRITICAL)
-    if fg_val is not None:
-        if fg_val <= 15:
-            score += 8
-        elif fg_val <= 25:
-            score += 5
-        elif fg_val >= 82:
-            score += 6  # Euphoria/leverage flush risk
-
-    # Funding rate extreme adjustment
-    if funding_pct is not None:
-        if funding_pct >= 0.05:
-            score += 14  # Overleveraged longs -> flush risk
-        elif funding_pct <= -0.03:
-            score += 10  # Heavy shorting / panic
-
-    # Require real bearish news or extreme funding to exceed MEDIUM (cap at 60 otherwise)
-    extreme_funding = funding_pct is not None and (funding_pct >= 0.05 or funding_pct <= -0.03)
-    if crit_hits == 0 and bear_hits < 2 and not extreme_funding:
-        score = min(score, 60)
-
     score = max(0, min(100, int(round(score))))
-    if score >= 80:
+    if score >= 70:
         risk_level = "CRITICAL"
-    elif score >= 65:
+    elif score >= 50:
         risk_level = "HIGH"
-    elif score >= 40:
+    elif score >= 25:
         risk_level = "MEDIUM"
     else:
         risk_level = "LOW"
 
-    fg_txt = f"Fear & Greed en {fg_val} ({fg_label})" if fg_val is not None else "Fear & Greed no disponible"
-    fund_txt = f"Funding BTC {funding_pct:+.4f}%" if funding_pct is not None else "Funding no disponible"
+    r15_s = f"{ret_15m:+.2f}%" if ret_15m is not None else "N/D"
+    r1h_s = f"{ret_1h:+.2f}%" if ret_1h is not None else "N/D"
+    tk_s = f"{taker_r:.2f}" if taker_r is not None else "N/D"
+    obi_s = f"{obi:+.2f}" if obi is not None else "N/D"
+    macro_s = f" | Macro: {upcoming_macro['title']} ({upcoming_macro['time_col']})" if upcoming_macro else " | Sin eventos macro USD cercanos"
+
     summary_es = (
-        f"Evaluación heurística sobre {len(headlines)} titulares ({crit_hits} críticos, "
-        f"{bear_hits} bajistas, {bull_hits} alcistas). {fg_txt} y {fund_txt}."
+        f"Microestructura en vivo: BTC 15m {r15_s}, 1h {r1h_s}, Taker Buy/Sell {tk_s}, Spot OBI {obi_s}"
+        f"{macro_s}."
     )
     if risk_level in ("HIGH", "CRITICAL"):
-        summary_es += " Se detectan catalizadores elevados de volatilidad bajista (modo observación)."
+        summary_es += " Alerta real de volatilidad/liquidaciones detectada (modo observación)."
     elif risk_level == "MEDIUM":
-        summary_es += " Entorno cauteloso con señales mixtas; sin pánico sistémico confirmado."
+        summary_es += " Precaución moderada en flujo de órdenes o proximidad macro."
     else:
-        summary_es += " Sin eventos críticos de mercado detectados en las últimas noticias."
+        summary_es += " Flujo de mercado y calendario macro en calma."
 
-    # Sort bearish first for visibility
+    # Keep bearish alerts first
     order = {"BEARISH": 0, "NEUTRAL": 1, "BULLISH": 2}
-    analyzed_headlines.sort(key=lambda x: order.get(x["impact"], 1))
+    signals.sort(key=lambda x: order.get(x["impact"], 1))
 
     return {
         "risk_level": risk_level,
         "crash_risk_score": score,
         "summary_es": summary_es,
-        "top_headlines": analyzed_headlines[:6],
-        "ai_engine": "heuristic_fallback",
+        "top_headlines": signals[:6],
+        "ai_engine": "microstructure_calendar_v2",
     }
-
-
-async def _evaluate_with_ollama(
-    headlines: List[Dict[str, str]],
-    fg_val: Optional[int],
-    fg_label: Optional[str],
-    funding_pct: Optional[float],
-    oi_btc: Optional[float],
-    btc_price: Optional[float],
-    timeout_seconds: float = 35.0,
-) -> Optional[Dict[str, Any]]:
-    try:
-        base_url = await ai_chat_service._resolve_base_url()
-        if not base_url:
-            return None
-
-        headlines_block = "\n".join(
-            f"- [{h['source']}] {h['title']}" for h in headlines[:10]
-        ) or "- Sin titulares disponibles"
-
-        prompt = (
-            "Eres un analista institucional de riesgo cripto para un bot de trading en Binance Spot.\n"
-            "Evalúa si existe riesgo INMINENTE de caída fuerte (crash / liquidaciones / cisne negro) "
-            "en BTC y altcoins durante las próximas 1-6 horas.\n\n"
-            f"DATOS EN VIVO:\n"
-            f"- Precio BTC: ${btc_price if btc_price else 'N/A'}\n"
-            f"- Crypto Fear & Greed Index: {fg_val} ({fg_label})\n"
-            f"- Binance BTC Perpetual Funding Rate: {funding_pct if funding_pct is not None else 'N/A'}%\n"
-            f"- Binance BTC Open Interest: {oi_btc if oi_btc is not None else 'N/A'} BTC\n\n"
-            f"TITULARES RECIENTES:\n{headlines_block}\n\n"
-            "Responde ÚNICAMENTE con un objeto JSON válido con exactamente estas claves:\n"
-            "{\n"
-            '  "risk_level": "LOW" | "MEDIUM" | "HIGH" | "CRITICAL",\n'
-            '  "crash_risk_score": entero entre 0 y 100,\n'
-            '  "summary_es": "Resumen profesional en español de 2 frases explicando el riesgo actual.",\n'
-            '  "top_headlines": [\n'
-            '    {"source": "nombre", "title": "resumen corto en español", "impact": "BEARISH" | "NEUTRAL" | "BULLISH"}\n'
-            "  ]\n"
-            "}\n"
-            "Reglas: usa HIGH (>=65) o CRITICAL (>=80) solo ante noticias graves reales. Máximo 4 top_headlines.\n"
-        )
-
-        payload = {
-            "model": settings.OLLAMA_MODEL,
-            "messages": [
-                {"role": "system", "content": "Responde solo con JSON válido, sin texto adicional."},
-                {"role": "user", "content": prompt},
-            ],
-            "stream": False,
-            "format": "json",
-            "options": {"temperature": 0.1, "num_predict": 260},
-        }
-
-        async with httpx.AsyncClient(timeout=timeout_seconds) as client:
-            resp = await client.post(f"{base_url}/api/chat", json=payload)
-            if resp.status_code != 200:
-                return None
-            raw_content = resp.json().get("message", {}).get("content", "").strip()
-            if not raw_content:
-                return None
-
-        # Strip optional markdown code fences
-        if raw_content.startswith("```"):
-            raw_content = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_content, flags=re.DOTALL).strip()
-
-        parsed = json.loads(raw_content)
-        risk_level = str(parsed.get("risk_level", "LOW")).upper().strip()
-        if risk_level not in ("LOW", "MEDIUM", "HIGH", "CRITICAL"):
-            risk_level = "LOW"
-
-        score = int(round(float(parsed.get("crash_risk_score", 25))))
-        score = max(0, min(100, score))
-        summary_es = str(parsed.get("summary_es", "")).strip()
-        if not summary_es:
-            return None
-
-        # Map original links back by source when possible
-        source_links: Dict[str, List[str]] = {}
-        for h in headlines:
-            source_links.setdefault(h["source"].lower(), []).append(h.get("link", ""))
-
-        top_out: List[Dict[str, Any]] = []
-        raw_top = parsed.get("top_headlines", [])
-        if isinstance(raw_top, list):
-            for idx, item in enumerate(raw_top[:6]):
-                if not isinstance(item, dict):
-                    continue
-                src = str(item.get("source", "Crypto")).strip()
-                ttl = str(item.get("title", "")).strip()
-                imp = str(item.get("impact", "NEUTRAL")).upper().strip()
-                if imp not in ("BEARISH", "NEUTRAL", "BULLISH"):
-                    imp = "NEUTRAL"
-                if ttl:
-                    links = source_links.get(src.lower(), [])
-                    link = links[0] if links else (headlines[idx].get("link", "") if idx < len(headlines) else "")
-                    top_out.append({
-                        "source": src,
-                        "title": ttl[:220],
-                        "link": link,
-                        "impact": imp,
-                    })
-
-        return {
-            "risk_level": risk_level,
-            "crash_risk_score": score,
-            "summary_es": summary_es[:600],
-            "top_headlines": top_out or [
-                {"source": h["source"], "title": h["title"], "link": h.get("link", ""), "impact": "NEUTRAL"}
-                for h in headlines[:5]
-            ],
-            "ai_engine": f"ollama:{settings.OLLAMA_MODEL}",
-        }
-    except Exception as e:
-        logger.warning(f"NEWS-RADAR | Ollama evaluation skipped, using heuristic fallback: {type(e).__name__}: {e}")
-        return None
 
 
 async def _persist_radar_event_async(record: Dict[str, Any]) -> None:
@@ -414,7 +390,7 @@ async def _persist_radar_event_async(record: Dict[str, Any]) -> None:
                 record.get("fear_greed_label"),
                 record.get("funding_rate"),
                 record.get("open_interest"),
-                record.get("ai_engine", "heuristic"),
+                record.get("ai_engine", "microstructure_calendar_v2"),
                 record["summary_es"],
                 json.dumps(record.get("headlines", []), ensure_ascii=False),
             ),
@@ -422,7 +398,6 @@ async def _persist_radar_event_async(record: Dict[str, Any]) -> None:
         await db.connection.commit()
         return
 
-    # Fallback if called outside FastAPI lifespan
     def _sync_write():
         conn = sqlite3.connect(_get_classic_db_path(), timeout=15.0)
         try:
@@ -444,7 +419,7 @@ async def _persist_radar_event_async(record: Dict[str, Any]) -> None:
                     record.get("fear_greed_label"),
                     record.get("funding_rate"),
                     record.get("open_interest"),
-                    record.get("ai_engine", "heuristic"),
+                    record.get("ai_engine", "microstructure_calendar_v2"),
                     record["summary_es"],
                     json.dumps(record.get("headlines", []), ensure_ascii=False),
                 ),
@@ -456,44 +431,29 @@ async def _persist_radar_event_async(record: Dict[str, Any]) -> None:
     await asyncio.to_thread(_sync_write)
 
 
-async def run_news_radar_scan(ollama_timeout: float = 35.0) -> Dict[str, Any]:
+async def run_news_radar_scan(ollama_timeout: float = 15.0) -> Dict[str, Any]:
     """
-    Fetch live crypto news + Fear & Greed + Binance Futures derivatives,
-    score crash risk with Ollama (or deterministic fallback), log in shadow mode,
-    and persist to SQLite for later shield accuracy evaluation.
+    Fast (<2s) Microstructure + USD Macro Calendar crash-risk radar (v2).
+    Runs in shadow / informative mode and persists every scan to SQLite + bot.log
+    for forward-return accuracy evaluation.
     """
     async with httpx.AsyncClient() as client:
-        headlines, (fg_val, fg_label), derivs = await asyncio.gather(
-            _fetch_rss_headlines(client),
+        micro, macro_events, (fg_val, fg_label) = await asyncio.gather(
+            _fetch_btc_microstructure(client),
+            _fetch_macro_calendar_events(client),
             _fetch_fear_greed(client),
-            _fetch_binance_derivatives(client),
         )
 
-    btc_price = derivs.get("btc_price")
-    funding_pct = derivs.get("funding_rate_pct")
-    oi_btc = derivs.get("open_interest_btc")
-
-    evaluation = await _evaluate_with_ollama(
-        headlines=headlines,
+    evaluation = _evaluate_microstructure_and_calendar(
+        micro=micro,
+        macro_events=macro_events,
         fg_val=fg_val,
         fg_label=fg_label,
-        funding_pct=funding_pct,
-        oi_btc=oi_btc,
-        btc_price=btc_price,
-        timeout_seconds=ollama_timeout,
     )
-    if evaluation is None:
-        evaluation = _heuristic_evaluate(
-            headlines=headlines,
-            fg_val=fg_val,
-            fg_label=fg_label,
-            funding_pct=funding_pct,
-            btc_price=btc_price,
-        )
 
     risk_level = evaluation["risk_level"]
     score = int(evaluation["crash_risk_score"])
-    would_veto = 1 if (score >= 65 or risk_level in ("HIGH", "CRITICAL")) else 0
+    would_veto = 1 if (score >= 50 or risk_level in ("HIGH", "CRITICAL")) else 0
 
     record = {
         "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
@@ -501,15 +461,14 @@ async def run_news_radar_scan(ollama_timeout: float = 35.0) -> Dict[str, Any]:
         "risk_level": risk_level,
         "crash_risk_score": score,
         "would_veto": would_veto,
-        "btc_price": btc_price or 0.0,
+        "btc_price": micro.get("btc_price") or 0.0,
         "fear_greed_value": fg_val,
         "fear_greed_label": fg_label,
-        "funding_rate": funding_pct,
-        "open_interest": oi_btc,
+        "funding_rate": micro.get("funding_rate_pct"),
+        "open_interest": micro.get("open_interest_btc"),
         "ai_engine": evaluation["ai_engine"],
         "summary_es": evaluation["summary_es"],
         "headlines": evaluation["top_headlines"],
-        "headlines_scanned": len(headlines),
         "mode": "SHADOW_INFORMATIVE",
     }
 
@@ -518,17 +477,16 @@ async def run_news_radar_scan(ollama_timeout: float = 35.0) -> Dict[str, Any]:
     emoji = {"LOW": "🟢", "MEDIUM": "🟡", "HIGH": "🟠", "CRITICAL": "🔴"}.get(risk_level, "⚪")
     veto_str = "YES (bloquearía compras)" if would_veto else "NO"
     logger.info(
-        f"[NEWS-RADAR] {emoji} {risk_level} (score={score}/100) | MODE=SHADOW | would_veto={veto_str} | "
-        f"BTC=${record['btc_price']:,.2f} | F&G={fg_val} ({fg_label}) | "
-        f"Funding={funding_pct if funding_pct is not None else 'N/A'}% | "
-        f"OI={oi_btc if oi_btc is not None else 'N/A'} BTC | Engine={record['ai_engine']} | "
-        f"Summary={record['summary_es'][:140]}"
+        f"[MICRO-RADAR v2] {emoji} {risk_level} (score={score}/100) | MODE=SHADOW | would_veto={veto_str} | "
+        f"BTC=${record['btc_price']:,.2f} (15m={micro.get('btc_ret_15m_pct')}% 1h={micro.get('btc_ret_1h_pct')}%) | "
+        f"Taker={micro.get('taker_buy_sell_ratio')} | OBI={micro.get('spot_obi')} | "
+        f"Funding={record['funding_rate']}% | OI_15m={micro.get('oi_change_15m_pct')}%"
     )
     return record
 
 
 async def get_news_radar_overview(limit: int = 20) -> Dict[str, Any]:
-    """Return latest radar scan, recent history, and shadow-veto evaluation metrics via shared aiosqlite connection."""
+    """Return latest radar scan, recent history, and v2 shadow-veto evaluation metrics via shared aiosqlite."""
     if db.connection is None:
         return {"mode": "SHADOW_INFORMATIVE", "latest": None, "history": [], "stats": {}}
 
@@ -552,12 +510,14 @@ async def get_news_radar_overview(limit: int = 20) -> Dict[str, Any]:
     )
     rows = await cur.fetchall()
 
+    # Track v2 stats separately so old RSS heuristic noise doesn't pollute v2 evaluation
     cur = await db.connection.execute(
         """
         SELECT COUNT(*) AS total_scans,
                SUM(CASE WHEN would_veto = 1 THEN 1 ELSE 0 END) AS shadow_vetos,
                AVG(crash_risk_score) AS avg_score
         FROM news_risk_events
+        WHERE ai_engine = 'microstructure_calendar_v2'
         """
     )
     agg = await cur.fetchone()
@@ -568,7 +528,8 @@ async def get_news_radar_overview(limit: int = 20) -> Dict[str, Any]:
         cur = await db.connection.execute(
             """
             SELECT btc_price FROM news_risk_events
-            WHERE would_veto = 1 AND btc_price > 0
+            WHERE ai_engine = 'microstructure_calendar_v2'
+              AND would_veto = 1 AND btc_price > 0
               AND timestamp <= datetime('now', '-45 minutes')
             ORDER BY id DESC LIMIT 30
             """
