@@ -474,6 +474,28 @@ async def run_news_radar_scan(ollama_timeout: float = 15.0) -> Dict[str, Any]:
 
     await _persist_radar_event_async(record)
 
+    # Atomically write shared microstructure snapshot for both Classic and Scalper Profit Runner
+    try:
+        snap_payload = {
+            "timestamp": record["timestamp"],
+            "risk_level": risk_level,
+            "crash_risk_score": score,
+            "would_veto": would_veto,
+            "btc_price": record["btc_price"],
+            "btc_ret_15m_pct": micro.get("btc_ret_15m_pct"),
+            "btc_ret_1h_pct": micro.get("btc_ret_1h_pct"),
+            "taker_buy_sell_ratio": micro.get("taker_buy_sell_ratio"),
+            "spot_obi": micro.get("spot_obi"),
+            "oi_change_15m_pct": micro.get("oi_change_15m_pct"),
+            "funding_rate": micro.get("funding_rate_pct"),
+        }
+        tmp_snap = "data/radar_micro_snapshot.json.tmp"
+        with open(tmp_snap, "w", encoding="utf-8") as sf:
+            json.dump(snap_payload, sf)
+        os.replace(tmp_snap, "data/radar_micro_snapshot.json")
+    except Exception as se:
+        logger.debug(f"MICRO-RADAR | Could not write shared snapshot: {se}")
+
     emoji = {"LOW": "🟢", "MEDIUM": "🟡", "HIGH": "🟠", "CRITICAL": "🔴"}.get(risk_level, "⚪")
     veto_str = "YES (bloquearía compras)" if would_veto else "NO"
     logger.info(

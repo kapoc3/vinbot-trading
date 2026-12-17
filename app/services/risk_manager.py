@@ -618,6 +618,58 @@ class RiskManager:
                 f"(net_pnl: {net_pnl_pct:.2f}%, trailing_level: {trailing_level:.4f}, be_floor: {be_floor:.4f})"
             )
 
+    def engage_profit_runner(
+        self,
+        symbol: str,
+        current_price: float,
+        surge_score: int,
+        atr: Optional[float] = None,
+    ) -> Optional[float]:
+        """
+        Upgrade a winning trade hitting a ceiling (TP / Strategy Sell / Divergence)
+        into a floor-locked Profit Runner when Upside Surge Radar detects strong rally momentum.
+        Locks a guaranteed net profit floor (-0.25% below ceiling, always > BE + fees + 0.15%).
+        Returns the locked floor price if engaged, or None if trade is not yet in solid profit.
+        """
+        entry_price = self.entry_prices.get(symbol)
+        if not entry_price or entry_price <= 0 or current_price <= 0:
+            return None
+
+        fee_rate = settings.EFFECTIVE_FEE_PCT / 100.0
+        cost = entry_price * (1.0 + fee_rate)
+        revenue = current_price * (1.0 - fee_rate)
+        net_pnl_pct = ((revenue - cost) / cost) * 100.0
+
+        # Require at least +0.35% net profit before overriding a ceiling exit
+        if net_pnl_pct < 0.35:
+            return None
+
+        be_floor = self._get_fee_protected_floor(entry_price, buffer_pct=0.15)
+        tight_dist = max((atr or (current_price * 0.0025)) * 1.0, current_price * 0.0025)
+        # Cap trail distance at 0.45% so we protect almost the entire ceiling profit
+        tight_dist = min(tight_dist, current_price * 0.0045)
+        runner_floor = max(current_price - tight_dist, be_floor)
+
+        prev_state = self.trailing_tp_state.get(symbol, {})
+        existing_trail = float(prev_state.get("trailing_level", 0.0) or 0.0)
+        final_floor = max(runner_floor, existing_trail)
+
+        self.trailing_tp_state[symbol] = {
+            "highest_price": max(current_price, float(prev_state.get("highest_price", 0.0) or 0.0)),
+            "trailing_level": final_floor,
+            "is_active": True,
+            "is_profit_runner": True,
+            "surge_score": int(surge_score),
+            "activation_price": float(prev_state.get("activation_price") or current_price),
+        }
+
+        if symbol in self.position_data:
+            cur_sl = float(self.position_data[symbol].get("sl_price", 0.0) or 0.0)
+            self.position_data[symbol]["sl_price"] = max(cur_sl, final_floor)
+            self.position_data[symbol]["early_be_locked"] = True
+
+        return final_floor
+
     def update_trailing_tp(self, symbol: str, current_price: float, atr: Optional[float] = None):
         """Update trailing TP level monotonically when price makes new high (never below BE+Fees)."""
         if symbol not in self.trailing_tp_state:
@@ -629,12 +681,22 @@ class RiskManager:
 
         if current_price > state["highest_price"]:
             entry_price = self.entry_prices.get(symbol, 0.0)
-            atr_distance = max((atr or (current_price * 0.006)) * settings.TRAILING_TP_ATR_MULTIPLIER, current_price * 0.0045)
+            if state.get("is_profit_runner"):
+                # Tight rally trail (0.28% - 0.45%) to ride explosive upswings without giving back gains
+                atr_distance = max((atr or (current_price * 0.0028)) * 1.0, current_price * 0.0028)
+                atr_distance = min(atr_distance, current_price * 0.0045)
+            else:
+                atr_distance = max((atr or (current_price * 0.006)) * settings.TRAILING_TP_ATR_MULTIPLIER, current_price * 0.0045)
             be_floor = self._get_fee_protected_floor(entry_price) if entry_price > 0 else 0.0
             new_trailing_level = max(state["trailing_level"], current_price - atr_distance, be_floor)
 
             self.trailing_tp_state[symbol]["highest_price"] = current_price
             self.trailing_tp_state[symbol]["trailing_level"] = new_trailing_level
+            if state.get("is_profit_runner") and symbol in self.position_data:
+                self.position_data[symbol]["sl_price"] = max(
+                    float(self.position_data[symbol].get("sl_price", 0.0) or 0.0),
+                    new_trailing_level,
+                )
             logger.info(f"RISK | Trailing TP updated for {symbol}: new_high={current_price:.4f}, trailing_level={new_trailing_level:.4f}")
 
     def check_trailing_tp(self, symbol: str, current_price: float) -> Optional[Dict[str, Any]]:

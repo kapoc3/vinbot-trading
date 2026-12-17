@@ -108,6 +108,25 @@ async def dummy_strategy_callback(data: Dict[str, Any]):
         is_final = risk_res.get("is_final", True) if risk_signal != "PARTIAL_TP" else False
         
         logger.warning(f"RISK | Action {risk_signal} triggered for {symbol}")
+        # Profit Runner IA: when hitting a ceiling (TAKE_PROFIT / DIVERGENCE_EXIT), check if Upside Surge Radar
+        # detects strong rally continuation (>=65/100); if so, lock a guaranteed profit floor and ride the rally!
+        if risk_signal in ("TAKE_PROFIT", "DIVERGENCE_EXIT"):
+            try:
+                from app.services.ml.upside_radar import upside_radar
+                obi_now = await binance_client.get_order_book_imbalance(symbol)
+                surge_score, surge_reason = upside_radar.get_upside_surge_score(symbol, obi=obi_now)
+                if surge_score >= 65:
+                    s_data_pr = get_symbol_data(symbol)
+                    atr_pr = s_data_pr.get_atr() if s_data_pr else None
+                    locked_floor = risk_manager.engage_profit_runner(symbol, close_price, surge_score, atr=atr_pr)
+                    if locked_floor:
+                        logger.info(
+                            f"PROFIT RUNNER | 🚀 {symbol} ceiling exit ({risk_signal}) upgraded to Rally Runner! "
+                            f"Score={surge_score}/100 ({surge_reason}) | Locked Profit Floor=${locked_floor:.4f}"
+                        )
+                        return
+            except Exception as pr_err:
+                logger.debug(f"PROFIT RUNNER | Check skipped for {symbol}: {pr_err}")
         try:
             entry_p = risk_manager.entry_prices.get(symbol, 0)
             quote_asset = "USDC" if "USDC" in symbol else "USDT"
@@ -418,6 +437,22 @@ async def dummy_strategy_callback(data: Dict[str, Any]):
                                     f"Holding for profitable TP or Hard SL."
                                 )
                                 return
+
+                            # Profit Runner IA: if Strategy SELL fires at a profitable ceiling during a strong rally,
+                            # lock a guaranteed net profit floor and let Trailing TP ride the upswing!
+                            try:
+                                from app.services.ml.upside_radar import upside_radar
+                                surge_score, surge_reason = upside_radar.get_upside_surge_score(symbol, obi=obi)
+                                if surge_score >= 65:
+                                    locked_floor = risk_manager.engage_profit_runner(symbol, close_price, surge_score, atr=atr)
+                                    if locked_floor:
+                                        logger.info(
+                                            f"PROFIT RUNNER | 🚀 {symbol} STRATEGY_SELL upgraded to Rally Runner! "
+                                            f"Score={surge_score}/100 ({surge_reason}) | Locked Profit Floor=${locked_floor:.4f}"
+                                        )
+                                        return
+                            except Exception as pr_err:
+                                logger.debug(f"PROFIT RUNNER | Strategy sell check skipped for {symbol}: {pr_err}")
                     else:
                         logger.warning(f"EXECUTION | SELL Signal but NO position tracked in RiskManager for {symbol}. Resetting state.")
                         # Auto-sync strategy state to avoid ghost signals
@@ -682,8 +717,17 @@ async def auto_train_symbol_model(symbol: str):
 
 
 async def background_ml_retrain_task():
-    """Periodically retrain local ML models using walk-forward validation."""
+    """Periodically retrain local ML models and Upside Surge Radar using walk-forward validation."""
     interval_sec = max(3600, settings.ML_RETRAIN_INTERVAL_HOURS * 3600)
+    # Train shared Upside Surge Radar model once on startup (Classic host writes atomic pickle for both bots)
+    if not settings.ENABLE_MARKET_SCANNER:
+        try:
+            await asyncio.sleep(30)
+            from app.services.ml.upside_radar import upside_radar
+            await upside_radar.train_upside_model()
+        except Exception as e:
+            logger.warning(f"PROFIT RUNNER ML | Startup training skipped: {e}")
+
     while True:
         try:
             await asyncio.sleep(interval_sec)
@@ -691,6 +735,9 @@ async def background_ml_retrain_task():
                 symbols = list(active_trading_symbols) if active_trading_symbols else [s.strip() for s in settings.TRADING_SYMBOLS.split(",") if s.strip()]
                 for symbol in symbols:
                     await auto_train_symbol_model(symbol)
+                if not settings.ENABLE_MARKET_SCANNER:
+                    from app.services.ml.upside_radar import upside_radar
+                    await upside_radar.train_upside_model()
         except asyncio.CancelledError:
             raise
         except Exception as e:
