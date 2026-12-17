@@ -115,16 +115,34 @@ async def dummy_strategy_callback(data: Dict[str, Any]):
                 from app.services.ml.upside_radar import upside_radar
                 obi_now = await binance_client.get_order_book_imbalance(symbol)
                 surge_score, surge_reason = upside_radar.get_upside_surge_score(symbol, obi=obi_now)
+                locked_floor = None
                 if surge_score >= 65:
                     s_data_pr = get_symbol_data(symbol)
                     atr_pr = s_data_pr.get_atr() if s_data_pr else None
                     locked_floor = risk_manager.engage_profit_runner(symbol, close_price, surge_score, atr=atr_pr)
-                    if locked_floor:
-                        logger.info(
-                            f"PROFIT RUNNER | 🚀 {symbol} ceiling exit ({risk_signal}) upgraded to Rally Runner! "
-                            f"Score={surge_score}/100 ({surge_reason}) | Locked Profit Floor=${locked_floor:.4f}"
-                        )
-                        return
+                # Persist every ceiling decision for future model training & evaluation
+                try:
+                    bot_tag = "scalper" if settings.ENABLE_MARKET_SCANNER else "classic"
+                    await db.execute(
+                        """
+                        INSERT INTO profit_runner_events
+                            (bot_name, symbol, ceiling_signal, surge_score, engaged, ceiling_price, locked_floor, reason)
+                        VALUES (:bot, :sym, :sig, :sc, :eng, :cp, :lf, :rsn)
+                        """,
+                        {
+                            "bot": bot_tag, "sym": symbol, "sig": risk_signal,
+                            "sc": int(surge_score), "eng": 1 if locked_floor else 0,
+                            "cp": float(close_price), "lf": float(locked_floor or 0.0), "rsn": surge_reason[:180],
+                        },
+                    )
+                except Exception:
+                    pass
+                if locked_floor:
+                    logger.info(
+                        f"PROFIT RUNNER | 🚀 {symbol} ceiling exit ({risk_signal}) upgraded to Rally Runner! "
+                        f"Score={surge_score}/100 ({surge_reason}) | Locked Profit Floor=${locked_floor:.4f}"
+                    )
+                    return
             except Exception as pr_err:
                 logger.debug(f"PROFIT RUNNER | Check skipped for {symbol}: {pr_err}")
         try:

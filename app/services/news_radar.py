@@ -475,11 +475,19 @@ async def run_news_radar_scan(ollama_timeout: float = 15.0) -> Dict[str, Any]:
     await _persist_radar_event_async(record)
 
     # Atomically write shared microstructure snapshot for both Classic and Scalper Profit Runner
+    upside_score_btc = 0
+    try:
+        from app.services.ml.upside_radar import upside_radar
+        upside_score_btc, _ = upside_radar.get_upside_surge_score("BTCUSDC", obi=float(micro.get("spot_obi") or 0.0))
+    except Exception:
+        pass
+
     try:
         snap_payload = {
             "timestamp": record["timestamp"],
             "risk_level": risk_level,
             "crash_risk_score": score,
+            "upside_surge_score": upside_score_btc,
             "would_veto": would_veto,
             "btc_price": record["btc_price"],
             "btc_ret_15m_pct": micro.get("btc_ret_15m_pct"),
@@ -495,6 +503,47 @@ async def run_news_radar_scan(ollama_timeout: float = 15.0) -> Dict[str, Any]:
         os.replace(tmp_snap, "data/radar_micro_snapshot.json")
     except Exception as se:
         logger.debug(f"MICRO-RADAR | Could not write shared snapshot: {se}")
+
+    # Persist structured ML microstructure sample and auto-label +30m forward return on older samples
+    if db.connection is not None and (record["btc_price"] or 0.0) > 0:
+        try:
+            macro_danger = 1 if any("VENTANA MACRO ACTIVA" in str(h.get("title", "")) for h in evaluation.get("top_headlines", [])) else 0
+            await db.connection.execute(
+                """
+                INSERT INTO radar_ml_samples
+                    (btc_price, btc_ret_15m_pct, btc_ret_1h_pct, taker_buy_sell_ratio,
+                     spot_obi, oi_change_15m_pct, funding_rate, crash_risk_score,
+                     upside_surge_score, macro_danger)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    float(record["btc_price"]),
+                    micro.get("btc_ret_15m_pct"),
+                    micro.get("btc_ret_1h_pct"),
+                    micro.get("taker_buy_sell_ratio"),
+                    micro.get("spot_obi"),
+                    micro.get("oi_change_15m_pct"),
+                    micro.get("funding_rate_pct"),
+                    int(score),
+                    int(upside_score_btc),
+                    int(macro_danger),
+                ),
+            )
+            # Auto-label samples from ~30 minutes ago (27-40 min window) with real forward BTC return
+            await db.connection.execute(
+                """
+                UPDATE radar_ml_samples
+                SET fwd_ret_30m_pct = ROUND(((? - btc_price) / btc_price) * 100.0, 4)
+                WHERE fwd_ret_30m_pct IS NULL
+                  AND btc_price > 0
+                  AND timestamp <= datetime('now', '-27 minutes')
+                  AND timestamp >= datetime('now', '-45 minutes')
+                """,
+                (float(record["btc_price"]),),
+            )
+            await db.connection.commit()
+        except Exception as ml_err:
+            logger.debug(f"MICRO-RADAR | Could not persist radar_ml_samples: {ml_err}")
 
     emoji = {"LOW": "🟢", "MEDIUM": "🟡", "HIGH": "🟠", "CRITICAL": "🔴"}.get(risk_level, "⚪")
     veto_str = "YES (bloquearía compras)" if would_veto else "NO"

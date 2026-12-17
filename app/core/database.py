@@ -181,6 +181,40 @@ class Database:
                 created_at DATETIME DEFAULT CURRENT_TIMESTAMP
             )
         """)
+        await self.connection.execute("""
+            CREATE TABLE IF NOT EXISTS radar_ml_samples (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
+                btc_price REAL NOT NULL,
+                btc_ret_15m_pct REAL,
+                btc_ret_1h_pct REAL,
+                taker_buy_sell_ratio REAL,
+                spot_obi REAL,
+                oi_change_15m_pct REAL,
+                funding_rate REAL,
+                crash_risk_score INTEGER DEFAULT 0,
+                upside_surge_score INTEGER DEFAULT 0,
+                macro_danger INTEGER DEFAULT 0,
+                fwd_ret_30m_pct REAL
+            )
+        """)
+        await self.connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_radar_ml_time ON radar_ml_samples(timestamp DESC)"
+        )
+        await self.connection.execute("""
+            CREATE TABLE IF NOT EXISTS profit_runner_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
+                bot_name TEXT NOT NULL,
+                symbol TEXT NOT NULL,
+                ceiling_signal TEXT NOT NULL,
+                surge_score INTEGER DEFAULT 0,
+                engaged INTEGER DEFAULT 0,
+                ceiling_price REAL DEFAULT 0.0,
+                locked_floor REAL DEFAULT 0.0,
+                reason TEXT DEFAULT ''
+            )
+        """)
         await self.connection.commit()
 
 # Global database instance
