@@ -69,12 +69,9 @@ class StrategyManager:
         
         new_strat = self.rsi_only # Default for ranging
         if regime == MarketRegime.TRENDING:
-            # Check trend strength
-            adx = regime_service.get_adx_value(symbol)
-            if adx > 40:
-                new_strat = self.macd_cross # Strong trend needs confirmation
-            else:
-                new_strat = self.rsi_divergence # Normal trend follows momentum
+            # 10-day live audit (Dec 12-22): MacdMaCrossStrategy lost 1W/3L (-$0.54) on exhausted ADX>40 tops.
+            # Use RsiDivergenceStrategy across all trending regimes so entries require pullback/divergence confirmation.
+            new_strat = self.rsi_divergence
         elif regime == MarketRegime.RANGING:
             new_strat = self.bollinger
         elif regime == MarketRegime.HIGH_VOLATILITY:

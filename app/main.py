@@ -109,14 +109,14 @@ async def dummy_strategy_callback(data: Dict[str, Any]):
         
         logger.warning(f"RISK | Action {risk_signal} triggered for {symbol}")
         # Profit Runner IA: when hitting a ceiling (TAKE_PROFIT / DIVERGENCE_EXIT), check if Upside Surge Radar
-        # detects strong rally continuation (>=65/100); if so, lock a guaranteed profit floor and ride the rally!
+        # detects strong rally continuation (>=52/100); if so, lock a guaranteed profit floor and ride the rally!
         if risk_signal in ("TAKE_PROFIT", "DIVERGENCE_EXIT"):
             try:
                 from app.services.ml.upside_radar import upside_radar
                 obi_now = await binance_client.get_order_book_imbalance(symbol)
                 surge_score, surge_reason = upside_radar.get_upside_surge_score(symbol, obi=obi_now)
                 locked_floor = None
-                if surge_score >= 65:
+                if surge_score >= 52:
                     s_data_pr = get_symbol_data(symbol)
                     atr_pr = s_data_pr.get_atr() if s_data_pr else None
                     locked_floor = risk_manager.engage_profit_runner(symbol, close_price, surge_score, atr=atr_pr)
@@ -461,7 +461,7 @@ async def dummy_strategy_callback(data: Dict[str, Any]):
                             try:
                                 from app.services.ml.upside_radar import upside_radar
                                 surge_score, surge_reason = upside_radar.get_upside_surge_score(symbol, obi=obi)
-                                if surge_score >= 65:
+                                if surge_score >= 52:
                                     locked_floor = risk_manager.engage_profit_runner(symbol, close_price, surge_score, atr=atr)
                                     if locked_floor:
                                         logger.info(
