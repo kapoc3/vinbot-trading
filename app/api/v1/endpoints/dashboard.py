@@ -894,11 +894,14 @@ async def get_dashboard_data(username: str = Depends(verify_session)) -> Dict[st
         winner_bot = "tie"
         winner_reason = "Empate técnico en rentabilidad ROI %"
 
+    total_fees_usd = round(float(classic_stats.get("fees", 0.0)) + float(scalper_stats.get("fees", 0.0)), 4)
+
     bot_comparison = {
         "classic": classic_stats,
         "scalper": scalper_stats,
         "winner": winner_bot,
         "winner_reason": winner_reason,
+        "total_fees_usd": total_fees_usd,
     }
 
     # Helper to extract first/final TP percentages from PARTIAL_TP_LEVELS + TAKE_PROFIT_PCT
@@ -1074,6 +1077,7 @@ async def get_dashboard_data(username: str = Depends(verify_session)) -> Dict[st
         "recent_trades": recent_trades,
         "closed_cycles": closed_cycles,
         "bot_comparison": bot_comparison,
+        "total_fees_usd": total_fees_usd,
         "capital_distribution": capital_distribution,
         "ml_insights": ml_insights,
         "wallet": wallet,

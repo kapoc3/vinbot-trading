@@ -22,6 +22,8 @@ const widgetWinRate = document.getElementById('widget-win-rate');
 const widgetTotalTrades = document.getElementById('widget-total-trades');
 const widgetRatio = document.getElementById('widget-ratio');
 const widgetDrawdown = document.getElementById('widget-drawdown');
+const widgetTotalFees = document.getElementById('widget-total-fees');
+const widgetTotalFeesBreakdown = document.getElementById('widget-total-fees-breakdown');
 
 // Filter & Control Elements
 const filterDateInput = document.getElementById('filter-date');
@@ -228,6 +230,17 @@ function updateUI(data) {
     const dd = perf.max_drawdown || 0.0;
     widgetDrawdown.textContent = `$${dd.toFixed(4)}`;
     widgetDrawdown.className = `stat-value ${dd > 0 ? 'negative' : ''}`;
+
+    if (widgetTotalFees) {
+        const comp = data.bot_comparison || {};
+        const cFees = parseFloat(comp.classic?.fees || 0.0);
+        const sFees = parseFloat(comp.scalper?.fees || 0.0);
+        const totalFees = parseFloat(data.total_fees_usd ?? (cFees + sFees));
+        widgetTotalFees.textContent = `$${totalFees.toFixed(4)}`;
+        if (widgetTotalFeesBreakdown) {
+            widgetTotalFeesBreakdown.innerHTML = `<span style="color: #60a5fa;">🔵 $${cFees.toFixed(2)}</span> • <span style="color: #c084fc;">🟣 $${sFees.toFixed(2)}</span>`;
+        }
+    }
 
     // Update Topbar Quick KPI Glance
     const topCapital = document.getElementById('topbar-capital');
@@ -994,7 +1007,10 @@ function renderTrades(trades) {
             const color = isPos ? 'var(--accent-green)' : 'var(--accent-red)';
             let statusTag = '';
             if (side === 'SELL') {
-                statusTag = '<div style="font-size: 0.72rem; color: var(--text-secondary);">Ganancia Real Cierre</div>';
+                const feeTxt = (trade.fee_usd !== null && trade.fee_usd !== undefined)
+                    ? ` • Fee: <span style="color:#fbbf24;">-$${parseFloat(trade.fee_usd).toFixed(4)}</span>`
+                    : '';
+                statusTag = `<div style="font-size: 0.72rem; color: var(--text-secondary);">Ganancia Real Cierre${feeTxt}</div>`;
             } else if (trade.trade_status === 'SOLD') {
                 statusTag = `<div style="font-size: 0.72rem; color: var(--text-secondary);">Cerrada en #${(trade.linked_order_ids || [])[0] || ''}</div>`;
             } else {
