@@ -190,6 +190,18 @@ class TestEnsemble:
         assert signal is None
         assert mult == 0.0
 
+        # Moderate 3-class plurality SELL (e.g. P(SL)=0.435 > P(TP)=0.304) must also veto BUY instead of falling through
+        plurality_sell_feats = {"_ml_buy_prob": 0.304, "_ml_sell_prob": 0.4352}
+        signal2, mult2 = ensemble_predict("SOLUSDC", "BUY", plurality_sell_feats, "SELL", 0.4352)
+        assert signal2 is None
+        assert mult2 == 0.0
+
+        # Low-edge HOLD where P(SL) > P(TP) and P(TP) < 0.32 must also veto BUY
+        low_edge_hold_feats = {"_ml_buy_prob": 0.2403, "_ml_sell_prob": 0.2645}
+        signal3, mult3 = ensemble_predict("SOLUSDC", "BUY", low_edge_hold_feats, "HOLD", 0.4952)
+        assert signal3 is None
+        assert mult3 == 0.0
+
 
 class TestMLConfig:
     """Tests for ML configuration."""

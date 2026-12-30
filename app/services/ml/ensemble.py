@@ -33,27 +33,31 @@ def ensemble_predict(
     sell_prob = float(ml_features.get("_ml_sell_prob", 0.0)) if has_live_probs else 0.0
 
     # Smart Veto: When live Triple-Barrier probabilities are present, veto BUY traps where SL is predicted first
+    # or where Stop-Loss probability outweighs Take-Profit probability (preventing "Strategy overrides ML" losses).
     if has_live_probs and strategy_signal == "BUY":
-        if ml_signal == "SELL" and ml_confidence >= 0.52:
+        if ml_signal == "SELL" and (ml_confidence >= 0.36 or sell_prob >= buy_prob):
             logger.info(
                 f"ENSEMBLE VETO | {symbol}: Blocked BUY trap — ML predicts Stop-Loss barrier first "
-                f"(P(SL)={sell_prob:.2f}, conf={ml_confidence:.2f})"
+                f"(P(SL)={sell_prob:.2f} vs P(TP)={buy_prob:.2f}, conf={ml_confidence:.2f})"
             )
             try:
                 from app.core.metrics import trading_ml_vetoes_total
                 trading_ml_vetoes_total.labels(symbol=symbol, reason="ml_sl_barrier").inc()
-                ml_features["_vetoed_by"] = f"IA: P(SL)={sell_prob*100:.0f}%"
+                ml_features["_vetoed_by"] = f"IA: P(SL)={sell_prob*100:.0f}%>P(TP)={buy_prob*100:.0f}%"
             except Exception:
                 pass
             return None, 0.0
-        if ml_signal == "HOLD" and sell_prob > 0.35 and sell_prob > buy_prob * 1.4:
+        if ml_signal in ("HOLD", "SELL") and (
+            (sell_prob > 0.35 and sell_prob > buy_prob * 1.25)
+            or (sell_prob > buy_prob and buy_prob < 0.32)
+        ):
             logger.info(
-                f"ENSEMBLE VETO | {symbol}: Blocked low-edge BUY — P(SL)={sell_prob:.2f} >> P(TP)={buy_prob:.2f}"
+                f"ENSEMBLE VETO | {symbol}: Blocked low-edge BUY — P(SL)={sell_prob:.2f} > P(TP)={buy_prob:.2f}"
             )
             try:
                 from app.core.metrics import trading_ml_vetoes_total
                 trading_ml_vetoes_total.labels(symbol=symbol, reason="ml_low_edge").inc()
-                ml_features["_vetoed_by"] = f"IA: Bajo Edge P(SL)={sell_prob*100:.0f}%"
+                ml_features["_vetoed_by"] = f"IA: Bajo Edge P(SL)={sell_prob*100:.0f}%>P(TP)={buy_prob*100:.0f}%"
             except Exception:
                 pass
             return None, 0.0

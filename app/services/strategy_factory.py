@@ -516,6 +516,7 @@ class DynamicStrategyProxy:
                                     )
 
                             # Combine with strategy signal
+                            prev_sig = signal
                             final_signal, multiplier = ensemble_predict(
                                 symbol, signal, features, ml_signal, ml_confidence
                             )
@@ -523,6 +524,17 @@ class DynamicStrategyProxy:
 
                             if final_signal != signal:
                                 logger.info(f"ENSEMBLE | {symbol} signal adjusted: {signal} -> {final_signal} (mult: {multiplier})")
+                                if prev_sig == "BUY" and final_signal is None:
+                                    cur_px_ml = float(symbol_data.closes[-1]) if symbol_data.closes else 0.0
+                                    veto_note = str(features.get("_vetoed_by") or f"ML={ml_signal} ({ml_confidence:.2f})")
+                                    self._emit_veto_event(
+                                        symbol,
+                                        "ML_ENSEMBLE_VETO",
+                                        cur_px_ml,
+                                        symbol_data.get_rsi(),
+                                        strategy_manager.get_strategy(symbol).__class__.__name__,
+                                        veto_note,
+                                    )
 
                             signal = final_signal
 
