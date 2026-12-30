@@ -660,7 +660,12 @@ async def auto_train_symbol_model(symbol: str):
     if not (settings.ML_ENABLED and settings.ML_AUTO_TRAIN_ENABLED):
         return
     try:
-        from app.services.ml.feature_engineering import extract_features, generate_triple_barrier_label
+        from app.services.ml.feature_engineering import (
+            extract_features,
+            generate_triple_barrier_label,
+            load_historical_radar_timeline,
+            lookup_radar_at_epoch,
+        )
         from app.services.ml.trainer import train_model
         from app.services.ml.predictor import ml_predictor
 
@@ -670,7 +675,13 @@ async def auto_train_symbol_model(symbol: str):
             return
 
         kline_dicts = [
-            {"c": float(k[4]), "h": float(k[2]), "l": float(k[3]), "v": float(k[5])}
+            {
+                "c": float(k[4]),
+                "h": float(k[2]),
+                "l": float(k[3]),
+                "v": float(k[5]),
+                "ts": (int(k[6]) // 1000) if len(k) > 6 else (int(k[0]) // 1000 + 300),
+            }
             for k in raw_klines
         ]
 
@@ -691,11 +702,18 @@ async def auto_train_symbol_model(symbol: str):
         fb_X, fb_y = await experience_memory.get_training_feedback_samples(symbol)
 
         def _prepare_and_train():
+            min_ts = kline_dicts[0].get("ts", 0) if kline_dicts else 0
+            radar_epochs, radar_records = load_historical_radar_timeline(min_ts)
+            radar_matched = 0
             X_samples = []
             y_labels = []
             for idx in range(50, len(kline_dicts) - horizon):
                 window = kline_dicts[idx - 50 : idx]
-                feats = extract_features(window)
+                bar_close_ts = int(kline_dicts[idx - 1].get("ts", 0))
+                r_ctx = lookup_radar_at_epoch(radar_epochs, radar_records, bar_close_ts)
+                if r_ctx is not None:
+                    radar_matched += 1
+                feats = extract_features(window, radar_ctx=r_ctx)
                 if not feats:
                     continue
                 current_close = kline_dicts[idx - 1]["c"]
@@ -711,7 +729,7 @@ async def auto_train_symbol_model(symbol: str):
                 y_labels.append(lbl)
 
             if len(X_samples) >= 80:
-                return len(X_samples), train_model(
+                return len(X_samples), radar_matched, train_model(
                     X_samples,
                     y_labels,
                     symbol,
@@ -720,15 +738,15 @@ async def auto_train_symbol_model(symbol: str):
                     feedback_X=fb_X,
                     feedback_y=fb_y,
                 )
-            return len(X_samples), None
+            return len(X_samples), radar_matched, None
 
-        n_samples, trained = await asyncio.to_thread(_prepare_and_train)
+        n_samples, radar_matched, trained = await asyncio.to_thread(_prepare_and_train)
         if trained:
             ml_predictor.models.pop(symbol, None)
             fb_note = f" + {len(fb_X)} real-trade feedback samples" if fb_X else ""
             logger.info(
                 f"ML AUTO-TRAIN | Triple-Barrier Ensemble refreshed for {symbol} "
-                f"({n_samples} {ml_tf} samples{fb_note}, horizon={horizon} bars, TP={tp_barrier_pct}%/SL={sl_barrier_pct}%)"
+                f"({n_samples} {ml_tf} samples [{radar_matched} w/ Radar v2]{fb_note}, horizon={horizon} bars, TP={tp_barrier_pct}%/SL={sl_barrier_pct}%)"
             )
     except Exception as e:
         logger.warning(f"ML AUTO-TRAIN | Could not train local model for {symbol}: {e}")

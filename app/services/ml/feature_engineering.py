@@ -1,22 +1,206 @@
 """
 Feature Engineering for ML models.
 """
+from bisect import bisect_right
+from datetime import datetime, timezone
+import json
 import logging
-from typing import List, Dict, Any, Optional
+import os
+import sqlite3
+import time
+from typing import List, Dict, Any, Optional, Tuple
 import numpy as np
 
 logger = logging.getLogger(__name__)
+
+NEUTRAL_RADAR_FEATURES: Dict[str, float] = {
+    "radar_taker_ratio": 1.0,
+    "radar_spot_obi": 0.0,
+    "radar_oi_change_15m": 0.0,
+    "radar_funding_rate": 0.0,
+}
+
+_RADAR_SNAP_CACHE: Dict[str, Any] = {"loaded_at": 0.0, "data": {}}
+
+
+def get_live_radar_snapshot(
+    max_age_sec: int = 720,
+    snapshot_path: str = "data/radar_micro_snapshot.json",
+) -> Dict[str, Any]:
+    """Read shared Radar v2 microstructure snapshot with 5s memory cache and freshness validation."""
+    now_mono = time.monotonic()
+    if now_mono - _RADAR_SNAP_CACHE["loaded_at"] < 5.0:
+        cached = _RADAR_SNAP_CACHE["data"]
+        return cached if cached else {}
+
+    _RADAR_SNAP_CACHE["loaded_at"] = now_mono
+    if not os.path.exists(snapshot_path):
+        _RADAR_SNAP_CACHE["data"] = {}
+        return {}
+    try:
+        with open(snapshot_path, "r", encoding="utf-8") as f:
+            snap = json.load(f)
+        if not isinstance(snap, dict) or not snap.get("timestamp"):
+            _RADAR_SNAP_CACHE["data"] = {}
+            return {}
+        ts_dt = datetime.strptime(str(snap["timestamp"])[:19], "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+        age_sec = (datetime.now(timezone.utc) - ts_dt).total_seconds()
+        if age_sec > max_age_sec or age_sec < -60:
+            _RADAR_SNAP_CACHE["data"] = {}
+            return {}
+        _RADAR_SNAP_CACHE["data"] = snap
+        return snap
+    except Exception:
+        _RADAR_SNAP_CACHE["data"] = {}
+        return {}
+
+
+def evaluate_radar_micro_context(snap: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Classify Radar v2 microstructure into active protections and Short-Squeeze / Liquidation-Absorption setups."""
+    if not snap or not isinstance(snap, dict) or not snap.get("timestamp"):
+        return {
+            "fresh": False,
+            "crash_risk_score": 0,
+            "taker": 1.0,
+            "obi": 0.0,
+            "oi_15m": 0.0,
+            "funding": 0.0,
+            "btc_15m": 0.0,
+            "btc_1h": 0.0,
+            "macro_danger": False,
+            "extreme_crash_veto": False,
+            "is_short_squeeze": False,
+            "is_liquidation_absorption": False,
+            "seller_dump_veto": False,
+            "caution_sellers": False,
+            "setup_label": "",
+        }
+
+    crash_score = int(snap.get("crash_risk_score", 0) or 0)
+    taker = float(snap.get("taker_buy_sell_ratio", 1.0) or 1.0)
+    obi = float(snap.get("spot_obi", 0.0) or 0.0)
+    oi_15m = float(snap.get("oi_change_15m_pct", 0.0) or 0.0)
+    funding = float(snap.get("funding_rate", 0.0) or 0.0)
+    btc_15m = float(snap.get("btc_ret_15m_pct", 0.0) or 0.0)
+    btc_1h = float(snap.get("btc_ret_1h_pct", 0.0) or 0.0)
+    macro_danger = bool(snap.get("macro_danger", False))
+
+    extreme_crash_veto = (crash_score >= 60) or macro_danger
+    is_short_squeeze = (
+        not extreme_crash_veto
+        and crash_score < 50
+        and funding <= -0.002
+        and taker >= 1.15
+    )
+    is_liquidation_absorption = (
+        not extreme_crash_veto
+        and crash_score < 50
+        and btc_1h <= -0.80
+        and oi_15m <= -0.20
+        and taker >= 1.10
+    )
+    has_reversal_setup = is_short_squeeze or is_liquidation_absorption
+    seller_dump_veto = (
+        not has_reversal_setup
+        and taker < 0.75
+        and (btc_15m < -0.15 or obi < -0.30)
+    )
+    caution_sellers = (not has_reversal_setup) and (taker < 0.80)
+
+    setup_label = ""
+    if is_short_squeeze:
+        setup_label = f"SHORT_SQUEEZE(Funding={funding:.4f}%, Taker={taker:.2f})"
+    elif is_liquidation_absorption:
+        setup_label = f"LIQ_ABSORPTION(BTC1h={btc_1h:.2f}%, OI15m={oi_15m:.2f}%, Taker={taker:.2f})"
+
+    return {
+        "fresh": True,
+        "crash_risk_score": crash_score,
+        "taker": taker,
+        "obi": obi,
+        "oi_15m": oi_15m,
+        "funding": funding,
+        "btc_15m": btc_15m,
+        "btc_1h": btc_1h,
+        "macro_danger": macro_danger,
+        "extreme_crash_veto": extreme_crash_veto,
+        "is_short_squeeze": is_short_squeeze,
+        "is_liquidation_absorption": is_liquidation_absorption,
+        "seller_dump_veto": seller_dump_veto,
+        "caution_sellers": caution_sellers,
+        "setup_label": setup_label,
+    }
+
+
+def load_historical_radar_timeline(
+    min_epoch_sec: int,
+    db_path: str = "data/vinbot_classic.db",
+) -> Tuple[List[int], List[Dict[str, float]]]:
+    """Load sorted historical 5m radar microstructure rows in strict read-only mode (WAL-safe)."""
+    if not os.path.exists(db_path):
+        return [], []
+    since_str = datetime.fromtimestamp(max(0, min_epoch_sec - 1200), tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    epochs: List[int] = []
+    records: List[Dict[str, float]] = []
+    conn = None
+    try:
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=2.0)
+        rows = conn.execute(
+            "SELECT timestamp, taker_buy_sell_ratio, spot_obi, oi_change_15m_pct, funding_rate "
+            "FROM radar_ml_samples WHERE timestamp >= ? ORDER BY timestamp ASC",
+            (since_str,),
+        ).fetchall()
+        for ts_raw, taker, obi, oi_15m, funding in rows:
+            if not ts_raw:
+                continue
+            dt = datetime.strptime(str(ts_raw)[:19], "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+            epochs.append(int(dt.timestamp()))
+            records.append(
+                {
+                    "taker_buy_sell_ratio": float(taker if taker is not None else 1.0),
+                    "spot_obi": float(obi if obi is not None else 0.0),
+                    "oi_change_15m_pct": float(oi_15m if oi_15m is not None else 0.0),
+                    "funding_rate": float(funding if funding is not None else 0.0),
+                }
+            )
+    except Exception as e:
+        logger.debug(f"Could not read historical radar timeline from {db_path}: {e}")
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+    return epochs, records
+
+
+def lookup_radar_at_epoch(
+    epochs: List[int],
+    records: List[Dict[str, float]],
+    target_epoch: int,
+    max_lag_sec: int = 900,
+) -> Optional[Dict[str, float]]:
+    """Point-in-time (zero lookahead) radar lookup: latest snapshot <= target_epoch within max_lag_sec."""
+    if not epochs or target_epoch <= 0:
+        return None
+    idx = bisect_right(epochs, target_epoch) - 1
+    if idx < 0:
+        return None
+    if (target_epoch - epochs[idx]) > max_lag_sec:
+        return None
+    return records[idx]
 
 
 class FeatureEngine:
     """Extract technical features for ML models."""
 
     @staticmethod
-    def extract_features(klines: Any) -> Optional[Dict[str, float]]:
+    def extract_features(klines: Any, radar_ctx: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, float]]:
         """Extract stationary technical and microstructure features from SymbolData, kline objects, dicts, or closes."""
         try:
+            is_live_symbol_data = hasattr(klines, 'closes') and hasattr(klines, 'highs')
             # Handle SymbolData instance directly
-            if hasattr(klines, 'closes') and hasattr(klines, 'highs'):
+            if is_live_symbol_data:
                 closes = np.array(list(klines.closes), dtype=float)
                 highs = np.array(list(klines.highs), dtype=float) if len(klines.highs) == len(closes) else closes * 1.01
                 lows = np.array(list(klines.lows), dtype=float) if len(klines.lows) == len(closes) else closes * 0.99
@@ -126,6 +310,20 @@ class FeatureEngine:
             raw_vol_z = ( float(volumes[-1]) - avg_volume ) / vol_std if vol_std > 1e-9 else 0.0
             features['volume_zscore'] = float(np.clip(raw_vol_z, -5.0, 5.0))
 
+            # Radar v2 Futures & Orderbook Microstructure (point-in-time in training, fresh snapshot in live inference)
+            r_ctx = radar_ctx if radar_ctx is not None else (get_live_radar_snapshot() if is_live_symbol_data else None)
+            if r_ctx:
+                r_taker = float(r_ctx.get("taker_buy_sell_ratio", 1.0) or 1.0)
+                r_obi = float(r_ctx.get("spot_obi", 0.0) or 0.0)
+                r_oi = float(r_ctx.get("oi_change_15m_pct", 0.0) or 0.0)
+                r_fund = float(r_ctx.get("funding_rate", 0.0) or 0.0)
+                features['radar_taker_ratio'] = float(np.clip(r_taker, 0.2, 4.0))
+                features['radar_spot_obi'] = float(np.clip(r_obi, -1.0, 1.0))
+                features['radar_oi_change_15m'] = float(np.clip(r_oi, -5.0, 5.0))
+                features['radar_funding_rate'] = float(np.clip(r_fund * 100.0, -5.0, 5.0))
+            else:
+                features.update(NEUTRAL_RADAR_FEATURES)
+
             return features
 
         except Exception as e:
@@ -201,9 +399,9 @@ class FeatureEngine:
         return np.mean(true_ranges[-period:])
 
 
-def extract_features(klines: List[Any]) -> Optional[Dict[str, float]]:
+def extract_features(klines: List[Any], radar_ctx: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, float]]:
     """Convenience function to extract features."""
-    return FeatureEngine.extract_features(klines)
+    return FeatureEngine.extract_features(klines, radar_ctx=radar_ctx)
 
 
 def generate_labels(klines: List[Any], threshold: float = 2.0, horizon: int = 10) -> Optional[str]:

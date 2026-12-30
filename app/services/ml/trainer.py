@@ -140,7 +140,15 @@ class ModelTrainer:
 
             # Fit final scaler and model on full historical window + real-trade feedback (strictly after CV)
             if feedback_X and feedback_y and len(feedback_X) == len(feedback_y):
-                fb_X_arr = np.array([[row.get(f, 0.0) for f in feature_names] for row in feedback_X], dtype=float)
+                neutral_defaults = {"radar_taker_ratio": 1.0}
+                def _fb_val(row: Dict[str, float], fname: str) -> float:
+                    if fname in row and row[fname] is not None:
+                        return float(row[fname])
+                    if fname == "radar_spot_obi" and "spot_obi" in row and row["spot_obi"] is not None:
+                        return float(row["spot_obi"])
+                    return float(neutral_defaults.get(fname, 0.0))
+
+                fb_X_arr = np.array([[_fb_val(row, f) for f in feature_names] for row in feedback_X], dtype=float)
                 fb_y_arr = np.array([label_map.get(lbl, 1) for lbl in feedback_y], dtype=int)
                 X_final = np.vstack([X_array, fb_X_arr])
                 y_final = np.concatenate([y_array, fb_y_arr])

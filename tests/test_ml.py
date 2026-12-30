@@ -202,6 +202,37 @@ class TestEnsemble:
         assert signal3 is None
         assert mult3 == 0.0
 
+    def test_radar_micro_context_and_features(self):
+        """Radar v2 microstructure context classifies Short-Squeeze, Liquidation-Absorption, and Extreme Veto."""
+        from app.services.ml.feature_engineering import evaluate_radar_micro_context, extract_features
+
+        squeeze = evaluate_radar_micro_context(
+            {"timestamp": "2026-12-30 18:00:00", "crash_risk_score": 20, "funding_rate": -0.0035, "taker_buy_sell_ratio": 1.28}
+        )
+        assert squeeze["is_short_squeeze"] is True
+        assert squeeze["extreme_crash_veto"] is False
+
+        liq_abs = evaluate_radar_micro_context(
+            {"timestamp": "2026-12-30 18:00:00", "crash_risk_score": 30, "btc_ret_1h_pct": -1.05, "oi_change_15m_pct": -0.31, "taker_buy_sell_ratio": 1.18}
+        )
+        assert liq_abs["is_liquidation_absorption"] is True
+
+        extreme = evaluate_radar_micro_context(
+            {"timestamp": "2026-12-30 18:00:00", "crash_risk_score": 65, "taker_buy_sell_ratio": 0.70}
+        )
+        assert extreme["extreme_crash_veto"] is True
+
+        seller_dump = evaluate_radar_micro_context(
+            {"timestamp": "2026-12-30 18:00:00", "crash_risk_score": 25, "taker_buy_sell_ratio": 0.72, "btc_ret_15m_pct": -0.22, "spot_obi": -0.15}
+        )
+        assert seller_dump["seller_dump_veto"] is True
+
+        klines = [{"c": 100.0 + i * 0.1, "h": 100.5 + i * 0.1, "l": 99.5 + i * 0.1, "v": 10.0} for i in range(60)]
+        feats = extract_features(klines, radar_ctx={"taker_buy_sell_ratio": 1.32, "spot_obi": 0.25, "oi_change_15m_pct": -0.28, "funding_rate": -0.003})
+        assert feats is not None
+        assert abs(feats["radar_taker_ratio"] - 1.32) < 1e-6
+        assert abs(feats["radar_funding_rate"] - (-0.30)) < 1e-6
+
 
 class TestMLConfig:
     """Tests for ML configuration."""

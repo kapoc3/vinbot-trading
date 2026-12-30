@@ -288,7 +288,98 @@ class DynamicStrategyProxy:
             except Exception as e:
                 logger.warning(f"AI TRIGGER | Error evaluating proactive AI signal for {symbol}: {e}")
 
-        # 2.5 Entry Quality Filters: Max Entry RSI Ceiling & Oversold Bounce Confirmation
+        # 2.55 Radar v2 Microstructure Context: Active Extreme Shield, Taker Flow Filter & Short-Squeeze/Absorption Strategy
+        radar_ctx = {
+            "fresh": False,
+            "extreme_crash_veto": False,
+            "is_short_squeeze": False,
+            "is_liquidation_absorption": False,
+            "seller_dump_veto": False,
+            "caution_sellers": False,
+            "taker": 1.0,
+            "obi": 0.0,
+            "crash_risk_score": 0,
+            "setup_label": "",
+        }
+        radar_reversal_active = False
+        try:
+            from app.services.ml.feature_engineering import get_live_radar_snapshot, evaluate_radar_micro_context
+            radar_ctx = evaluate_radar_micro_context(get_live_radar_snapshot())
+            radar_reversal_active = bool(
+                radar_ctx.get("is_short_squeeze") or radar_ctx.get("is_liquidation_absorption")
+            )
+
+            # Autonomous Short-Squeeze / Liquidation-Absorption BUY trigger in Auto mode (90m per-symbol cooldown)
+            if (
+                signal is None
+                and radar_reversal_active
+                and settings.TRADING_STRATEGY == "Auto"
+                and risk_manager.is_trading_allowed()
+            ):
+                sym_d_r = get_symbol_data(symbol)
+                in_pos_r = (
+                    strategy_manager.get_strategy(symbol).positions.get(symbol, False)
+                    or risk_manager.is_position_open(symbol)
+                )
+                if not in_pos_r and sym_d_r and len(sym_d_r.closes) >= 2 and len(sym_d_r.highs) >= 1 and len(sym_d_r.lows) >= 1:
+                    import time as _time
+                    if not hasattr(self, "last_radar_squeeze_ts"):
+                        self.last_radar_squeeze_ts = {}
+                    now_epoch = _time.time()
+                    if (now_epoch - float(self.last_radar_squeeze_ts.get(symbol, 0.0))) >= 5400.0:
+                        r_rsi = sym_d_r.get_rsi()
+                        c_now_r = float(sym_d_r.closes[-1])
+                        c_prev_r = float(sym_d_r.closes[-2])
+                        h_now_r = float(sym_d_r.highs[-1])
+                        l_now_r = float(sym_d_r.lows[-1])
+                        rng_r = h_now_r - l_now_r
+                        wick_ok = (rng_r <= 0) or (((c_now_r - l_now_r) / rng_r) >= 0.45)
+                        if r_rsi is not None and r_rsi <= 38.0 and c_now_r > c_prev_r and wick_ok:
+                            self.last_radar_squeeze_ts[symbol] = now_epoch
+                            signal = "BUY"
+                            logger.info(
+                                f"RADAR STRATEGY | {symbol} BUY initiated on {radar_ctx['setup_label']} "
+                                f"(RSI={r_rsi:.1f}, close={c_now_r:.4f} > {c_prev_r:.4f})"
+                            )
+        except Exception as e:
+            logger.debug(f"RADAR CONTEXT | Could not evaluate radar microstructure for {symbol}: {e}")
+
+        # 2.58 Active Radar Protections for BUY Signals (Extreme Crash Shield >=60 & Futures Seller Flow Guard)
+        if signal == "BUY" and radar_ctx.get("fresh"):
+            sym_d_rv = get_symbol_data(symbol)
+            px_rv = float(sym_d_rv.closes[-1]) if (sym_d_rv and sym_d_rv.closes) else 0.0
+            rsi_rv = sym_d_rv.get_rsi() if sym_d_rv else None
+            strat_rv = strategy_manager.get_strategy(symbol).__class__.__name__
+
+            if radar_ctx.get("extreme_crash_veto"):
+                score_rv = radar_ctx.get("crash_risk_score", 0)
+                macro_rv = radar_ctx.get("macro_danger", False)
+                detail_rv = f"score={score_rv}/100 macro={macro_rv}"
+                logger.info(f"VETO | {symbol} BUY vetoed by Active Radar Shield ({detail_rv})")
+                self._emit_veto_event(symbol, "RADAR_EXTREME_RISK", px_rv, rsi_rv, strat_rv, detail_rv)
+                return None
+
+            if radar_ctx.get("seller_dump_veto"):
+                tk_rv = float(radar_ctx.get("taker", 1.0))
+                b15_rv = float(radar_ctx.get("btc_15m", 0.0))
+                obi_rv = float(radar_ctx.get("obi", 0.0))
+                detail_tk = f"Taker={tk_rv:.2f} BTC15m={b15_rv:+.2f}% OBI={obi_rv:+.2f}"
+                logger.info(f"VETO | {symbol} BUY vetoed by Futures Seller Dump ({detail_tk})")
+                self._emit_veto_event(symbol, "FUTURES_SELLER_FLOW", px_rv, rsi_rv, strat_rv, detail_tk)
+                return None
+
+            if radar_ctx.get("caution_sellers"):
+                ensemble_mult *= 0.75
+                logger.info(
+                    f"RADAR FLOW | {symbol} BUY caution sizing 0.75x (Futures sellers active: Taker={radar_ctx.get('taker', 1.0):.2f} < 0.80)"
+                )
+            elif float(radar_ctx.get("taker", 1.0)) >= 1.12 and float(radar_ctx.get("obi", 0.0)) >= 0.0:
+                ensemble_mult = min(1.25, ensemble_mult * 1.08)
+                logger.info(
+                    f"RADAR FLOW | {symbol} BUY confirmed by Futures+Spot demand (Taker={radar_ctx.get('taker', 1.0):.2f}, OBI={radar_ctx.get('obi', 0.0):+.2f}, mult={ensemble_mult:.2f}x)"
+                )
+
+        # 2.6 Entry Quality Filters: Max Entry RSI Ceiling & Oversold Bounce Confirmation
         if signal == "BUY":
             symbol_data = get_symbol_data(symbol)
             cur_rsi = symbol_data.get_rsi()
@@ -428,6 +519,25 @@ class DynamicStrategyProxy:
                                 f"bounce confirmed (reduced sizing 0.70x)"
                             )
 
+                # 4.3 Radar Short-Squeeze / Liquidation-Absorption Floor Unlock:
+                # Allow discounted floor rebounds below BTC EMA200 ONLY when Radar confirms exhausted sellers & aggressive absorption
+                if not rebound_allowed and radar_reversal_active:
+                    sym_d_abs = get_symbol_data(symbol)
+                    rsi_abs = sym_d_abs.get_rsi() if sym_d_abs else None
+                    if (
+                        sym_d_abs
+                        and len(sym_d_abs.closes) >= 2
+                        and rsi_abs is not None
+                        and rsi_abs <= 38.5
+                        and float(sym_d_abs.closes[-1]) >= float(sym_d_abs.closes[-2])
+                    ):
+                        rebound_allowed = True
+                        ensemble_mult *= 0.85
+                        logger.info(
+                            f"RADAR ABSORPTION UNLOCK | {symbol} BUY allowed below {benchmark} EMA{settings.BTC_DIRECTION_EMA}: "
+                            f"{radar_ctx.get('setup_label')} + RSI {rsi_abs:.1f} green turn (0.85x sizing)"
+                        )
+
                 if not rebound_allowed:
                     logger.info(f"VETO | {symbol} BUY vetoed: {benchmark} Macro Trend is Bearish (Price {current_btc_price:.2f} < EMA {btc_ema:.2f})")
                     sym_d_v = get_symbol_data(symbol)
@@ -465,10 +575,18 @@ class DynamicStrategyProxy:
                 confirmation = multi_tf_manager.confirm_signal(symbol, signal)
 
                 if not confirmation.confirmed:
-                    logger.info(f"CONFLOUENCE | {symbol} {signal} blocked: {confirmation.reason}")
-                    return None
-
-                if confirmation.confluence_level == ConfluenceLevel.MEDIA:
+                    sym_d_cf = get_symbol_data(symbol)
+                    rsi_cf = sym_d_cf.get_rsi() if sym_d_cf else None
+                    if signal == "BUY" and radar_reversal_active and (rsi_cf is None or rsi_cf <= 38.5):
+                        confluence_mult = 0.80
+                        logger.info(
+                            f"CONFLOUENCE | {symbol} BUY unlocked in bearish TF by Radar {radar_ctx.get('setup_label')} "
+                            f"(RSI={rsi_cf if rsi_cf is not None else 0.0:.1f}, mult=0.80x)"
+                        )
+                    else:
+                        logger.info(f"CONFLOUENCE | {symbol} {signal} blocked: {confirmation.reason}")
+                        return None
+                elif confirmation.confluence_level == ConfluenceLevel.MEDIA:
                     confluence_mult = max(0.7, confirmation.position_multiplier)
                     logger.info(f"CONFLOUENCE | {symbol} {signal} confirmed with MEDIA ({confirmation.reason}, mult={confluence_mult:.2f}x)")
                 elif confirmation.confluence_level == ConfluenceLevel.ALTA:
