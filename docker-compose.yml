@@ -64,13 +64,14 @@ services:
   bot-grid:
     build: .
     container_name: vinbot-grid
+    profiles: ["grid"]
     env_file:
       - .env.grid
     volumes:
       - ./data:/app/data
       - ./logs_grid:/app/logs
     logging: *default-logging
-    restart: always
+    restart: unless-stopped
 
   bot-alpaca:
     build: .
