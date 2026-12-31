@@ -113,10 +113,21 @@ async def dummy_strategy_callback(data: Dict[str, Any]):
         if risk_signal in ("TAKE_PROFIT", "DIVERGENCE_EXIT"):
             try:
                 from app.services.ml.upside_radar import upside_radar
+                from app.services.ml.feature_engineering import get_live_radar_snapshot, evaluate_radar_micro_context
+                from app.services.multi_timeframe import multi_tf_manager, TrendDirection
                 obi_now = await binance_client.get_order_book_imbalance(symbol)
                 surge_score, surge_reason = upside_radar.get_upside_surge_score(symbol, obi=obi_now)
+                r_ctx_pr = evaluate_radar_micro_context(get_live_radar_snapshot())
+                uptrend_pr = (
+                    multi_tf_manager.get_trend_direction(symbol, "15m") == TrendDirection.UP
+                    and multi_tf_manager.get_trend_direction(symbol, "1h") == TrendDirection.UP
+                    and float(r_ctx_pr.get("taker", 1.0)) >= 1.08
+                )
+                pr_threshold = 42 if (uptrend_pr or r_ctx_pr.get("is_bull_flag_impulse")) else 52
                 locked_floor = None
-                if surge_score >= 52:
+                if r_ctx_pr.get("is_whale_exhaustion"):
+                    surge_reason = f"monetize_whale_exhaustion({r_ctx_pr.get('exhaustion_label')})"
+                elif surge_score >= pr_threshold:
                     s_data_pr = get_symbol_data(symbol)
                     atr_pr = s_data_pr.get_atr() if s_data_pr else None
                     locked_floor = risk_manager.engage_profit_runner(symbol, close_price, surge_score, atr=atr_pr)
@@ -447,7 +458,9 @@ async def dummy_strategy_callback(data: Dict[str, Any]):
                             est_gross, est_fees, est_net = risk_manager.calculate_net_trade_pnl(
                                 entry_p_check, close_price, qty_num
                             )
-                            min_profit_floor = max(0.0, float(getattr(settings, "MIN_PROFIT_USD", 0.0)))
+                            pos_meta_ss = risk_manager.position_data.get(symbol, {})
+                            tp1_done_ss = int(pos_meta_ss.get("partial_tp_index", 0) or 0) > 0
+                            min_profit_floor = 0.0 if tp1_done_ss else max(0.0, float(getattr(settings, "MIN_PROFIT_USD", 0.0)))
                             if est_net <= min_profit_floor:
                                 logger.info(
                                     f"FEE GUARD | {symbol} STRATEGY_SELL blocked: Est. Net PnL ${est_net:.4f} "
@@ -456,19 +469,29 @@ async def dummy_strategy_callback(data: Dict[str, Any]):
                                 )
                                 return
 
-                            # Profit Runner IA: if Strategy SELL fires at a profitable ceiling during a strong rally,
-                            # lock a guaranteed net profit floor and let Trailing TP ride the upswing!
+                            # Profit Runner IA: if Strategy SELL fires at a profitable ceiling during a strong rally
+                            # (and NOT due to whale exhaustion!), lock a guaranteed net profit floor and ride the upswing!
                             try:
                                 from app.services.ml.upside_radar import upside_radar
-                                surge_score, surge_reason = upside_radar.get_upside_surge_score(symbol, obi=obi)
-                                if surge_score >= 52:
-                                    locked_floor = risk_manager.engage_profit_runner(symbol, close_price, surge_score, atr=atr)
-                                    if locked_floor:
-                                        logger.info(
-                                            f"PROFIT RUNNER | 🚀 {symbol} STRATEGY_SELL upgraded to Rally Runner! "
-                                            f"Score={surge_score}/100 ({surge_reason}) | Locked Profit Floor=${locked_floor:.4f}"
-                                        )
-                                        return
+                                from app.services.ml.feature_engineering import get_live_radar_snapshot, evaluate_radar_micro_context
+                                from app.services.multi_timeframe import multi_tf_manager, TrendDirection
+                                r_ctx_ss = evaluate_radar_micro_context(get_live_radar_snapshot())
+                                if not r_ctx_ss.get("is_whale_exhaustion"):
+                                    surge_score, surge_reason = upside_radar.get_upside_surge_score(symbol, obi=obi)
+                                    uptrend_ss = (
+                                        multi_tf_manager.get_trend_direction(symbol, "15m") == TrendDirection.UP
+                                        and multi_tf_manager.get_trend_direction(symbol, "1h") == TrendDirection.UP
+                                        and float(r_ctx_ss.get("taker", 1.0)) >= 1.08
+                                    )
+                                    ss_thresh = 42 if (uptrend_ss or r_ctx_ss.get("is_bull_flag_impulse")) else 52
+                                    if surge_score >= ss_thresh:
+                                        locked_floor = risk_manager.engage_profit_runner(symbol, close_price, surge_score, atr=atr)
+                                        if locked_floor:
+                                            logger.info(
+                                                f"PROFIT RUNNER | 🚀 {symbol} STRATEGY_SELL upgraded to Rally Runner! "
+                                                f"Score={surge_score}/100 ({surge_reason}) | Locked Profit Floor=${locked_floor:.4f}"
+                                            )
+                                            return
                             except Exception as pr_err:
                                 logger.debug(f"PROFIT RUNNER | Strategy sell check skipped for {symbol}: {pr_err}")
                     else:
@@ -482,7 +505,13 @@ async def dummy_strategy_callback(data: Dict[str, Any]):
                     entry_p_before = risk_manager.entry_prices.get(symbol, 0.0)
                     if getattr(settings, "ENABLE_LIMIT_MAKER_ORDERS", True):
                         order = await trading_engine.place_limit_order_with_fallback(
-                            symbol, side, quantity, rsi=rsi, current_price=close_price, notify=(side == "BUY")
+                            symbol,
+                            side,
+                            quantity,
+                            rsi=rsi,
+                            current_price=close_price,
+                            notify=(side == "BUY"),
+                            fallback_to_market=(True if side == "SELL" else None),
                         )
                     else:
                         order = await trading_engine.place_market_order(

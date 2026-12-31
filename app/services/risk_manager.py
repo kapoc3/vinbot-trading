@@ -688,7 +688,19 @@ class RiskManager:
             else:
                 atr_distance = max((atr or (current_price * 0.006)) * settings.TRAILING_TP_ATR_MULTIPLIER, current_price * 0.0045)
             be_floor = self._get_fee_protected_floor(entry_price) if entry_price > 0 else 0.0
-            new_trailing_level = max(state["trailing_level"], current_price - atr_distance, be_floor)
+            # Progressive MFE Profit Ratchet: as a rally expands (+1.5% / +2.5%+), lock 70%-78% of peak gain
+            # so big upswings monetize near the top instead of retracing back to entry.
+            ratchet_floor = 0.0
+            if entry_price > 0:
+                gross_mfe_pct = ((current_price - entry_price) / entry_price) * 100.0
+                if gross_mfe_pct >= 2.50:
+                    ratchet_floor = entry_price + 0.78 * (current_price - entry_price)
+                elif gross_mfe_pct >= 1.50:
+                    ratchet_floor = entry_price + 0.70 * (current_price - entry_price)
+                elif gross_mfe_pct >= 1.15 and state.get("is_profit_runner"):
+                    ratchet_floor = entry_price + 0.62 * (current_price - entry_price)
+
+            new_trailing_level = max(state["trailing_level"], current_price - atr_distance, ratchet_floor, be_floor)
 
             self.trailing_tp_state[symbol]["highest_price"] = current_price
             self.trailing_tp_state[symbol]["trailing_level"] = new_trailing_level
@@ -712,10 +724,20 @@ class RiskManager:
 
         if current_price <= trailing_level:
             entry_price = self.entry_prices.get(symbol, 0.0)
-            qty = float(self.position_data.get(symbol, {}).get("current_qty", 0.0))
+            pos_meta = self.position_data.get(symbol, {})
+            qty = float(pos_meta.get("current_qty", 0.0))
+            orig_qty = float(pos_meta.get("original_qty", qty) or qty)
+            tp1_already_banked = int(pos_meta.get("partial_tp_index", 0) or 0) > 0
             gross_pnl, total_fees, net_pnl = self.calculate_net_trade_pnl(entry_price, current_price, qty)
             net_pnl_pct = (net_pnl / (entry_price * qty)) * 100.0 if (entry_price * qty) > 0 else 0.0
-            min_profit = max(0.0, float(getattr(settings, "MIN_PROFIT_USD", 0.0)))
+            base_min_profit = max(0.0, float(getattr(settings, "MIN_PROFIT_USD", 0.0)))
+            # Once Partial TP1 has already banked real profit, monetize any net-positive runner (> $0.00)
+            # instead of letting FEE GUARD hold a half-position all the way down to Break-Even.
+            if tp1_already_banked:
+                min_profit = 0.0
+            else:
+                qty_ratio = min(1.0, (qty / orig_qty)) if orig_qty > 0 else 1.0
+                min_profit = base_min_profit * qty_ratio
 
             if settings.ACCOUNT_FOR_FEES_IN_TP and net_pnl <= min_profit:
                 logger.info(

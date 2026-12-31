@@ -288,59 +288,132 @@ class DynamicStrategyProxy:
             except Exception as e:
                 logger.warning(f"AI TRIGGER | Error evaluating proactive AI signal for {symbol}: {e}")
 
-        # 2.55 Radar v2 Microstructure Context: Active Extreme Shield, Taker Flow Filter & Short-Squeeze/Absorption Strategy
+        # 2.55 Radar v2 Microstructure Context: Active Extreme Shield, Taker Flow Filter,
+        # Short-Squeeze/Absorption, Bull-Flag Impulse Entry & Whale-Exhaustion Peak Monetizer
         radar_ctx = {
             "fresh": False,
             "extreme_crash_veto": False,
             "is_short_squeeze": False,
             "is_liquidation_absorption": False,
+            "is_bull_flag_impulse": False,
+            "is_whale_exhaustion": False,
             "seller_dump_veto": False,
             "caution_sellers": False,
             "taker": 1.0,
             "obi": 0.0,
             "crash_risk_score": 0,
             "setup_label": "",
+            "exhaustion_label": "",
         }
         radar_reversal_active = False
+        bull_flag_impulse_active = False
         try:
             from app.services.ml.feature_engineering import get_live_radar_snapshot, evaluate_radar_micro_context
             radar_ctx = evaluate_radar_micro_context(get_live_radar_snapshot())
             radar_reversal_active = bool(
                 radar_ctx.get("is_short_squeeze") or radar_ctx.get("is_liquidation_absorption")
             )
+            bull_flag_impulse_active = bool(radar_ctx.get("is_bull_flag_impulse"))
 
-            # Autonomous Short-Squeeze / Liquidation-Absorption BUY trigger in Auto mode (90m per-symbol cooldown)
+            sym_d_r = get_symbol_data(symbol)
+            in_pos_r = (
+                strategy_manager.get_strategy(symbol).positions.get(symbol, False)
+                or risk_manager.is_position_open(symbol)
+            )
+
+            # A) Whale-Exhaustion Peak Monetizer: when holding a profitable position during a surge
+            # and Radar detects heavy Spot ask wall + OI long unwind / danger, cash out to USDC near the peak!
+            if (
+                in_pos_r
+                and signal != "SELL"
+                and radar_ctx.get("is_whale_exhaustion")
+                and sym_d_r
+                and len(sym_d_r.closes) >= 2
+            ):
+                entry_p_ex = float(risk_manager.entry_prices.get(symbol, 0.0) or 0.0)
+                c_now_ex = float(sym_d_r.closes[-1])
+                c_prev_ex = float(sym_d_r.closes[-2])
+                rsi_ex = sym_d_r.get_rsi() or 50.0
+                be_fac_ex = float(getattr(settings, "ROUND_TRIP_FEE_FACTOR", 1.0015))
+                pos_meta_ex = risk_manager.position_data.get(symbol, {})
+                tp1_done_ex = int(pos_meta_ex.get("partial_tp_index", 0) or 0) > 0
+                min_net_ex = 0.0050 if tp1_done_ex else 0.0085  # +0.50% net after TP1, or +0.85% net full position
+                if (
+                    entry_p_ex > 0
+                    and c_now_ex >= entry_p_ex * be_fac_ex * (1.0 + min_net_ex)
+                    and (c_now_ex <= c_prev_ex or rsi_ex >= 68.0)
+                ):
+                    net_pct_ex = ((c_now_ex / (entry_p_ex * be_fac_ex)) - 1.0) * 100.0
+                    logger.info(
+                        f"IMPULSE MONETIZER | 💰 {symbol} SELL triggered at peak exhaustion "
+                        f"({radar_ctx.get('exhaustion_label')}, Net=+{net_pct_ex:.2f}%, RSI={rsi_ex:.1f})"
+                    )
+                    signal = "SELL"
+                    ai_triggered = True
+
+            # B) Autonomous Bull-Flag Impulse BUY Trigger in Auto mode (PF 3.55 backtested: 1h UP + 15m flag dip + Taker buyers)
             if (
                 signal is None
+                and not in_pos_r
+                and bull_flag_impulse_active
+                and settings.TRADING_STRATEGY == "Auto"
+                and risk_manager.is_trading_allowed()
+                and sym_d_r
+                and len(sym_d_r.closes) >= 2
+                and len(sym_d_r.highs) >= 1
+                and len(sym_d_r.lows) >= 1
+            ):
+                import time as _time
+                if not hasattr(self, "last_bull_flag_ts"):
+                    self.last_bull_flag_ts = {}
+                now_bf = _time.time()
+                if (now_bf - float(self.last_bull_flag_ts.get(symbol, 0.0))) >= 900.0:  # 15m cooldown allows multi-leg rallies
+                    bf_rsi = sym_d_r.get_rsi()
+                    c_now_bf = float(sym_d_r.closes[-1])
+                    c_prev_bf = float(sym_d_r.closes[-2])
+                    h_now_bf = float(sym_d_r.highs[-1])
+                    l_now_bf = float(sym_d_r.lows[-1])
+                    rng_bf = h_now_bf - l_now_bf
+                    strong_close_bf = (rng_bf <= 0) or (((c_now_bf - l_now_bf) / rng_bf) >= 0.50)
+                    if bf_rsi is not None and 36.0 <= bf_rsi <= 56.0 and c_now_bf > c_prev_bf and strong_close_bf:
+                        self.last_bull_flag_ts[symbol] = now_bf
+                        signal = "BUY"
+                        logger.info(
+                            f"IMPULSE HARVESTER | 🚀 {symbol} BUY initiated on {radar_ctx['setup_label']} "
+                            f"(RSI={bf_rsi:.1f}, green turn {c_prev_bf:.4f} -> {c_now_bf:.4f})"
+                        )
+
+            # C) Autonomous Short-Squeeze / Liquidation-Absorption BUY trigger in Auto mode (90m per-symbol cooldown)
+            if (
+                signal is None
+                and not in_pos_r
                 and radar_reversal_active
                 and settings.TRADING_STRATEGY == "Auto"
                 and risk_manager.is_trading_allowed()
+                and sym_d_r
+                and len(sym_d_r.closes) >= 2
+                and len(sym_d_r.highs) >= 1
+                and len(sym_d_r.lows) >= 1
             ):
-                sym_d_r = get_symbol_data(symbol)
-                in_pos_r = (
-                    strategy_manager.get_strategy(symbol).positions.get(symbol, False)
-                    or risk_manager.is_position_open(symbol)
-                )
-                if not in_pos_r and sym_d_r and len(sym_d_r.closes) >= 2 and len(sym_d_r.highs) >= 1 and len(sym_d_r.lows) >= 1:
-                    import time as _time
-                    if not hasattr(self, "last_radar_squeeze_ts"):
-                        self.last_radar_squeeze_ts = {}
-                    now_epoch = _time.time()
-                    if (now_epoch - float(self.last_radar_squeeze_ts.get(symbol, 0.0))) >= 5400.0:
-                        r_rsi = sym_d_r.get_rsi()
-                        c_now_r = float(sym_d_r.closes[-1])
-                        c_prev_r = float(sym_d_r.closes[-2])
-                        h_now_r = float(sym_d_r.highs[-1])
-                        l_now_r = float(sym_d_r.lows[-1])
-                        rng_r = h_now_r - l_now_r
-                        wick_ok = (rng_r <= 0) or (((c_now_r - l_now_r) / rng_r) >= 0.45)
-                        if r_rsi is not None and r_rsi <= 38.0 and c_now_r > c_prev_r and wick_ok:
-                            self.last_radar_squeeze_ts[symbol] = now_epoch
-                            signal = "BUY"
-                            logger.info(
-                                f"RADAR STRATEGY | {symbol} BUY initiated on {radar_ctx['setup_label']} "
-                                f"(RSI={r_rsi:.1f}, close={c_now_r:.4f} > {c_prev_r:.4f})"
-                            )
+                import time as _time
+                if not hasattr(self, "last_radar_squeeze_ts"):
+                    self.last_radar_squeeze_ts = {}
+                now_epoch = _time.time()
+                if (now_epoch - float(self.last_radar_squeeze_ts.get(symbol, 0.0))) >= 5400.0:
+                    r_rsi = sym_d_r.get_rsi()
+                    c_now_r = float(sym_d_r.closes[-1])
+                    c_prev_r = float(sym_d_r.closes[-2])
+                    h_now_r = float(sym_d_r.highs[-1])
+                    l_now_r = float(sym_d_r.lows[-1])
+                    rng_r = h_now_r - l_now_r
+                    wick_ok = (rng_r <= 0) or (((c_now_r - l_now_r) / rng_r) >= 0.45)
+                    if r_rsi is not None and r_rsi <= 38.0 and c_now_r > c_prev_r and wick_ok:
+                        self.last_radar_squeeze_ts[symbol] = now_epoch
+                        signal = "BUY"
+                        logger.info(
+                            f"RADAR STRATEGY | {symbol} BUY initiated on {radar_ctx['setup_label']} "
+                            f"(RSI={r_rsi:.1f}, close={c_now_r:.4f} > {c_prev_r:.4f})"
+                        )
         except Exception as e:
             logger.debug(f"RADAR CONTEXT | Could not evaluate radar microstructure for {symbol}: {e}")
 
@@ -386,8 +459,24 @@ class DynamicStrategyProxy:
             cur_price_v = float(symbol_data.closes[-1]) if symbol_data.closes else 0.0
             active_strat_name_entry = strategy_manager.get_strategy(symbol).__class__.__name__
             base_max_rsi = float(getattr(settings, "MAX_ENTRY_RSI", 40.0))
-            # Trend-following MACD crossovers naturally occur at RSI 42-54; allow up to 54 for MacdMaCrossStrategy
-            max_entry_rsi = max(base_max_rsi, 54.0) if active_strat_name_entry == "MacdMaCrossStrategy" else base_max_rsi
+            # Allow RSI up to 56.0 during confirmed Bull-Flag Impulse or aligned 15m+1h UP trend with strong Radar demand
+            uptrend_impulse_ok = bull_flag_impulse_active
+            if not uptrend_impulse_ok and radar_ctx.get("fresh") and float(radar_ctx.get("taker", 1.0)) >= 1.12 and int(radar_ctx.get("crash_risk_score", 0)) < 40:
+                try:
+                    from app.services.multi_timeframe import multi_tf_manager, TrendDirection
+                    if (
+                        multi_tf_manager.get_trend_direction(symbol, "15m") == TrendDirection.UP
+                        and multi_tf_manager.get_trend_direction(symbol, "1h") == TrendDirection.UP
+                    ):
+                        uptrend_impulse_ok = True
+                except Exception:
+                    pass
+            if uptrend_impulse_ok:
+                max_entry_rsi = max(base_max_rsi, 56.0)
+            elif active_strat_name_entry == "MacdMaCrossStrategy":
+                max_entry_rsi = max(base_max_rsi, 54.0)
+            else:
+                max_entry_rsi = base_max_rsi
             if cur_rsi is not None and max_entry_rsi > 0 and cur_rsi > max_entry_rsi:
                 logger.info(
                     f"VETO | {symbol} BUY vetoed: Entry RSI {cur_rsi:.2f} > MAX_ENTRY_RSI ({max_entry_rsi:.1f}) "

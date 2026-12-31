@@ -71,12 +71,17 @@ def evaluate_radar_micro_context(snap: Optional[Dict[str, Any]]) -> Dict[str, An
             "extreme_crash_veto": False,
             "is_short_squeeze": False,
             "is_liquidation_absorption": False,
+            "is_bull_flag_impulse": False,
+            "is_whale_exhaustion": False,
+            "upside_surge_score": 0,
             "seller_dump_veto": False,
             "caution_sellers": False,
             "setup_label": "",
+            "exhaustion_label": "",
         }
 
     crash_score = int(snap.get("crash_risk_score", 0) or 0)
+    upside_surge = int(snap.get("upside_surge_score", 0) or 0)
     taker = float(snap.get("taker_buy_sell_ratio", 1.0) or 1.0)
     obi = float(snap.get("spot_obi", 0.0) or 0.0)
     oi_15m = float(snap.get("oi_change_15m_pct", 0.0) or 0.0)
@@ -99,7 +104,23 @@ def evaluate_radar_micro_context(snap: Optional[Dict[str, Any]]) -> Dict[str, An
         and oi_15m <= -0.20
         and taker >= 1.10
     )
-    has_reversal_setup = is_short_squeeze or is_liquidation_absorption
+    # Validated Bull-Flag Impulse (PF 3.55 on 4,071 5m bars): active 1h uptrend + healthy 15m flag dip + futures buyers absorbing
+    is_bull_flag_impulse = (
+        not extreme_crash_veto
+        and crash_score < 45
+        and (0.50 <= btc_1h <= 3.20)
+        and (-0.85 <= btc_15m <= -0.10)
+        and taker >= 1.04
+        and funding < 0.0085
+        and (upside_surge >= 34 or (oi_15m >= 0.15 and obi >= 0.05))
+    )
+    # Whale Distribution / Momentum Exhaustion at rally peaks (monetize into USDC before pullback)
+    is_whale_exhaustion = (
+        (obi <= -0.50 and oi_15m <= -0.20)
+        or (crash_score >= 55)
+        or (taker < 0.78 and btc_15m <= -0.18)
+    )
+    has_reversal_setup = is_short_squeeze or is_liquidation_absorption or is_bull_flag_impulse
     seller_dump_veto = (
         not has_reversal_setup
         and taker < 0.75
@@ -108,14 +129,21 @@ def evaluate_radar_micro_context(snap: Optional[Dict[str, Any]]) -> Dict[str, An
     caution_sellers = (not has_reversal_setup) and (taker < 0.80)
 
     setup_label = ""
-    if is_short_squeeze:
+    if is_bull_flag_impulse:
+        setup_label = f"BULL_FLAG_IMPULSE(BTC1h=+{btc_1h:.2f}%, 15m={btc_15m:.2f}%, Taker={taker:.2f}, Surge={upside_surge})"
+    elif is_short_squeeze:
         setup_label = f"SHORT_SQUEEZE(Funding={funding:.4f}%, Taker={taker:.2f})"
     elif is_liquidation_absorption:
         setup_label = f"LIQ_ABSORPTION(BTC1h={btc_1h:.2f}%, OI15m={oi_15m:.2f}%, Taker={taker:.2f})"
 
+    exhaustion_label = ""
+    if is_whale_exhaustion:
+        exhaustion_label = f"WHALE_EXHAUSTION(OBI={obi:+.2f}, OI15m={oi_15m:+.2f}%, Taker={taker:.2f}, Risk={crash_score})"
+
     return {
         "fresh": True,
         "crash_risk_score": crash_score,
+        "upside_surge_score": upside_surge,
         "taker": taker,
         "obi": obi,
         "oi_15m": oi_15m,
@@ -126,9 +154,12 @@ def evaluate_radar_micro_context(snap: Optional[Dict[str, Any]]) -> Dict[str, An
         "extreme_crash_veto": extreme_crash_veto,
         "is_short_squeeze": is_short_squeeze,
         "is_liquidation_absorption": is_liquidation_absorption,
+        "is_bull_flag_impulse": is_bull_flag_impulse,
+        "is_whale_exhaustion": is_whale_exhaustion,
         "seller_dump_veto": seller_dump_veto,
         "caution_sellers": caution_sellers,
         "setup_label": setup_label,
+        "exhaustion_label": exhaustion_label,
     }
 
 

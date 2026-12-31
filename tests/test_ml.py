@@ -227,6 +227,16 @@ class TestEnsemble:
         )
         assert seller_dump["seller_dump_veto"] is True
 
+        bull_flag = evaluate_radar_micro_context(
+            {"timestamp": "2026-12-30 21:55:55", "crash_risk_score": 15, "btc_ret_1h_pct": 1.02, "btc_ret_15m_pct": -0.51, "taker_buy_sell_ratio": 1.07, "upside_surge_score": 59, "funding_rate": -0.0014}
+        )
+        assert bull_flag["is_bull_flag_impulse"] is True
+
+        exhaustion = evaluate_radar_micro_context(
+            {"timestamp": "2026-12-31 01:26:15", "crash_risk_score": 20, "spot_obi": -0.79, "oi_change_15m_pct": -0.42, "taker_buy_sell_ratio": 0.99}
+        )
+        assert exhaustion["is_whale_exhaustion"] is True
+
         klines = [{"c": 100.0 + i * 0.1, "h": 100.5 + i * 0.1, "l": 99.5 + i * 0.1, "v": 10.0} for i in range(60)]
         feats = extract_features(klines, radar_ctx={"taker_buy_sell_ratio": 1.32, "spot_obi": 0.25, "oi_change_15m_pct": -0.28, "funding_rate": -0.003})
         assert feats is not None
